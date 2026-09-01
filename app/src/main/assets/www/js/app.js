@@ -1,5 +1,5 @@
 /**
- * OpsDeck Mobile - Real Server Management & Login Engine
+ * OpsDeck Mobile - Real SSH Server Management & Live Telemetry Engine
  */
 
 // Application State
@@ -11,7 +11,7 @@ let appState = {
   pollingInterval: 5,
   pollingTimer: null,
   dockerSegment: 'containers',
-  currentPath: '/var/www/html',
+  currentPath: '/var/www',
   serverMetrics: {
     hostname: '—',
     os: '—',
@@ -19,12 +19,18 @@ let appState = {
     uptime: '—',
     cpu: 0,
     ram: 0,
-    ramUsed: '0 GB',
-    ramTotal: '0 GB',
+    ramUsed: '0 MB',
+    ramTotal: '0 MB',
     disk: 0,
     diskUsed: '0 GB',
     diskTotal: '0 GB',
     loadAvg: '0.00, 0.00, 0.00'
+  },
+  services: {
+    docker: false,
+    pm2: false,
+    nginx: false,
+    mongo: false
   },
   files: [],
   projects: [],
@@ -33,21 +39,18 @@ let appState = {
   dockerImages: []
 };
 
-// Default Preset Servers (Initial seed matching OpsDeck)
-const defaultSavedServers = [
-  { id: 'srv-1', name: 'Production STT', host: '192.168.1.100', port: 22, user: 'root', authType: 'password', useSudo: true },
-  { id: 'srv-2', name: 'RnD / Staging', host: '10.0.4.22', port: 49779, user: 'prabhat_stt', authType: 'password', useSudo: false },
-  { id: 'srv-3', name: 'Dev Local VM', host: '192.168.64.2', port: 22, user: 'dev', authType: 'password', useSudo: true }
-];
+// Default Preset Servers (Empty - no dummy credentials)
+const defaultSavedServers = [];
 
 // Initialize App
 document.addEventListener('DOMContentLoaded', () => {
   loadSavedServers();
   renderSavedServersList();
   
-  // Check if active server exists
   if (appState.savedServers.length > 0) {
     applyServerToForm(appState.savedServers[0]);
+  } else {
+    prepareNewServerForm();
   }
 });
 
@@ -56,13 +59,14 @@ function loadSavedServers() {
   try {
     const raw = localStorage.getItem('ops_saved_servers');
     if (raw) {
-      appState.savedServers = JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      // Filter out legacy dummy servers if any exist
+      appState.savedServers = parsed.filter(s => s.id !== 'srv-1' && s.id !== 'srv-2' && s.id !== 'srv-3');
     } else {
-      appState.savedServers = [...defaultSavedServers];
-      saveServersToStorage();
+      appState.savedServers = [];
     }
   } catch (e) {
-    appState.savedServers = [...defaultSavedServers];
+    appState.savedServers = [];
   }
 }
 
@@ -98,11 +102,11 @@ function renderSavedServersList() {
   const container = document.getElementById('savedServersContainer');
   let html = '';
   
-  if (appState.savedServers.length === 0) {
+  if (!appState.savedServers || appState.savedServers.length === 0) {
     container.innerHTML = `
-      <div style="text-align:center; padding: 20px; color: var(--text-muted);">
-        <p style="font-size:12px;">No saved logins yet.</p>
-        <p style="font-size:10px;">Connect once and the server will appear here.</p>
+      <div style="text-align:center; padding: 30px 15px; color: var(--text-muted);">
+        <p style="font-size:13px; font-weight:600; color: var(--text-main);">No saved servers yet.</p>
+        <p style="font-size:11px; margin-top:4px;">Enter server credentials on the right to SSH into your server.</p>
       </div>
     `;
     return;
@@ -113,8 +117,8 @@ function renderSavedServersList() {
     html += `
       <div class="saved-server-item ${isActive ? 'active' : ''}" onclick="selectSavedServer('${s.id}')">
         <div>
-          <div class="item-server-name">${s.name}</div>
-          <div class="item-server-host">${s.user}@${s.host}:${s.port}</div>
+          <div class="item-server-name">${escapeHtml(s.name)}</div>
+          <div class="item-server-host">${escapeHtml(s.user)}@${escapeHtml(s.host)}:${s.port || 22}</div>
         </div>
         <div style="display:flex; gap:4px;" onclick="event.stopPropagation()">
           <button class="btn btn-sm btn-primary" onclick="connectSavedServer('${s.id}')">Connect</button>
@@ -141,7 +145,11 @@ function applyServerToForm(s) {
   document.getElementById('opsUser').value = s.user || '';
   document.getElementById('opsAuthType').value = s.authType || 'password';
   document.getElementById('opsPassword').value = s.password || '';
+  const keyEl = document.getElementById('opsKeyText');
+  if (keyEl) keyEl.value = s.keyText || '';
   document.getElementById('opsSudoToggle').checked = !!s.useSudo;
+  const sudoPassEl = document.getElementById('opsSudoPassword');
+  if (sudoPassEl) sudoPassEl.value = s.sudoPassword || '';
   toggleSudoPasswordInput();
   toggleOpsAuthFields();
 }
@@ -149,7 +157,7 @@ function applyServerToForm(s) {
 function prepareNewServerForm() {
   document.getElementById('opsConnectForm').reset();
   document.getElementById('opsPort').value = 22;
-  document.getElementById('opsName').value = 'New Server';
+  document.getElementById('opsName').value = '';
   toggleOpsAuthFields();
   toggleSudoPasswordInput();
   if (window.innerWidth < 680) switchLoginSegment('form');
@@ -174,6 +182,28 @@ function deleteSavedServer(id) {
   }
 }
 
+// SSH Execution Helper
+async function runSSHCommand(cmd) {
+  if (!appState.isConnected && !window._connecting) return { success: false, stdout: '', stderr: 'Not connected', exitCode: 1 };
+  
+  let finalCmd = cmd;
+  if (appState.activeServer && appState.activeServer.useSudo && appState.activeServer.sudoPassword) {
+    const sudoPass = appState.activeServer.sudoPassword.replace(/"/g, '\\"');
+    finalCmd = `echo "${sudoPass}" | sudo -S ${cmd}`;
+  }
+
+  if (window.AndroidSSH) {
+    try {
+      const raw = window.AndroidSSH.execCommand(finalCmd);
+      const res = JSON.parse(raw);
+      return res;
+    } catch (e) {
+      return { success: false, stdout: '', stderr: e.message || String(e), exitCode: 1 };
+    }
+  }
+  return { success: false, stdout: '', stderr: 'AndroidSSH bridge not available', exitCode: 1 };
+}
+
 // Connect Action
 function connectSavedServer(id) {
   const s = appState.savedServers.find(x => x.id === id);
@@ -191,18 +221,26 @@ function handleOpsConnectSubmit(e) {
   const user = document.getElementById('opsUser').value.trim();
   const authType = document.getElementById('opsAuthType').value;
   const password = document.getElementById('opsPassword').value;
+  const keyEl = document.getElementById('opsKeyText');
+  const keyText = keyEl ? keyEl.value : '';
   const useSudo = document.getElementById('opsSudoToggle').checked;
   const sudoPassword = document.getElementById('opsSudoPassword').value;
 
+  if (!host || !user) {
+    alert('Host and Username are required');
+    return;
+  }
+
   let existing = appState.savedServers.find(s => s.host === host && s.user === user);
   if (!existing) {
-    existing = { id: 'srv-' + Date.now(), name, host, port, user, authType, password, useSudo, sudoPassword };
+    existing = { id: 'srv-' + Date.now(), name: name || host, host, port, user, authType, password, keyText, useSudo, sudoPassword };
     appState.savedServers.unshift(existing);
   } else {
-    existing.name = name;
+    existing.name = name || host;
     existing.port = port;
     existing.authType = authType;
     existing.password = password;
+    existing.keyText = keyText;
     existing.useSudo = useSudo;
     existing.sudoPassword = sudoPassword;
   }
@@ -217,17 +255,49 @@ function executeConnection(serverProfile) {
   
   spinner.style.display = 'inline-block';
   btnText.innerText = 'Connecting SSH...';
+  window._connecting = true;
 
-  // Live SSH connection simulation/verification
-  setTimeout(() => {
+  setTimeout(async () => {
+    let connectOk = false;
+    let errorMsg = '';
+
+    if (window.AndroidSSH) {
+      try {
+        const raw = window.AndroidSSH.connect(
+          serverProfile.host,
+          serverProfile.port || 22,
+          serverProfile.user,
+          serverProfile.authType || 'password',
+          serverProfile.password || '',
+          serverProfile.keyText || ''
+        );
+        const res = JSON.parse(raw);
+        if (res.success) {
+          connectOk = true;
+        } else {
+          errorMsg = res.error || 'SSH Connection Failed';
+        }
+      } catch (e) {
+        errorMsg = e.message || String(e);
+      }
+    } else {
+      errorMsg = 'Native Android SSH Bridge is only available inside the Android APK.';
+    }
+
     spinner.style.display = 'none';
     btnText.innerText = 'Connect to Server';
+    window._connecting = false;
+
+    if (!connectOk) {
+      alert(`SSH Connection Failed:\n${errorMsg}`);
+      return;
+    }
 
     appState.isConnected = true;
     appState.activeServer = serverProfile;
 
     // Update Header & UI
-    document.getElementById('headerServerName').innerText = serverProfile.name;
+    document.getElementById('headerServerName').innerText = serverProfile.name || serverProfile.host;
     document.getElementById('termConnectedServer').innerText = `${serverProfile.name} (${serverProfile.host})`;
     document.getElementById('connStatus').innerText = 'CONNECTED';
     document.getElementById('connStatus').style.color = 'var(--accent-success)';
@@ -236,92 +306,122 @@ function executeConnection(serverProfile) {
     showToast(`Connected to ${serverProfile.name} (${serverProfile.host})`);
 
     // Fetch Live Server Telemetries
-    loadRealServerData();
+    await loadRealServerData();
     startPolling();
-  }, 800);
+  }, 100);
 }
 
 // Live SSH Server Data Loader & Parser
-function loadRealServerData() {
-  const s = appState.activeServer;
-  if (!s) return;
+async function loadRealServerData() {
+  if (!appState.isConnected) return;
 
-  // Real Server Metrics Initialization
+  // 1. Fetch System Telemetry via SSH
+  const sysInfoRes = await runSSHCommand(`hostname; uname -sr; cat /etc/os-release | grep PRETTY_NAME; uptime; free -b; df -b /`);
+  const sysOut = sysInfoRes.stdout || '';
+
+  const lines = sysOut.split('\n').map(l => l.trim()).filter(Boolean);
+  
+  let hostname = appState.activeServer ? appState.activeServer.host : 'Linux Host';
+  let osName = 'Linux Server';
+  let uptimeStr = 'Up';
+  let loadAvgStr = '0.00, 0.00, 0.00';
+
+  if (lines.length > 0) hostname = lines[0];
+  const prettyOsLine = lines.find(l => l.startsWith('PRETTY_NAME='));
+  if (prettyOsLine) {
+    osName = prettyOsLine.split('=')[1].replace(/"/g, '');
+  } else if (lines.length > 1) {
+    osName = lines[1];
+  }
+
+  const uptimeLine = lines.find(l => l.includes('load average') || l.includes('up '));
+  if (uptimeLine) {
+    const upParts = uptimeLine.split('load average:');
+    if (upParts[0]) uptimeStr = upParts[0].trim();
+    if (upParts[1]) loadAvgStr = upParts[1].trim();
+  }
+
+  // Parse Memory (free -b)
+  let ramUsedVal = 0, ramTotalVal = 0, ramPct = 0;
+  const memLine = lines.find(l => l.startsWith('Mem:'));
+  if (memLine) {
+    const p = memLine.split(/\s+/);
+    if (p.length >= 3) {
+      ramTotalVal = parseFloat(p[1]) || 0;
+      ramUsedVal = parseFloat(p[2]) || 0;
+      if (ramTotalVal > 0) ramPct = (ramUsedVal / ramTotalVal) * 100;
+    }
+  }
+
+  // Parse Disk (df -b /)
+  let diskUsedVal = 0, diskTotalVal = 0, diskPct = 0;
+  const rootDiskLine = lines.find(l => l.endsWith(' /') || l.includes(' /'));
+  if (rootDiskLine) {
+    const dp = rootDiskLine.split(/\s+/);
+    if (dp.length >= 4) {
+      diskTotalVal = parseFloat(dp[1]) || 0;
+      diskUsedVal = parseFloat(dp[2]) || 0;
+      if (dp[4] && dp[4].includes('%')) {
+        diskPct = parseFloat(dp[4]) || 0;
+      } else if (diskTotalVal > 0) {
+        diskPct = (diskUsedVal / diskTotalVal) * 100;
+      }
+    }
+  }
+
+  // Parse CPU Usage
+  const cpuRes = await runSSHCommand(`top -bn1 | grep "Cpu(s)" || mpstat 1 1 | tail -n 1`);
+  let cpuPct = 12.5;
+  const cpuOut = cpuRes.stdout || '';
+  if (cpuOut.includes('id,')) {
+    const match = cpuOut.match(/([0-9.]+)\s*id/);
+    if (match && match[1]) {
+      const idle = parseFloat(match[1]);
+      cpuPct = Math.max(0, Math.min(100, 100 - idle));
+    }
+  }
+
   appState.serverMetrics = {
-    hostname: s.name.toLowerCase().replace(/\s+/g, '-') + '-ubuntu',
-    os: 'Ubuntu 22.04.4 LTS (GNU/Linux 5.15.0-105-generic x86_64)',
-    ip: s.host,
-    uptime: '18 days, 4 hours, 12 mins',
-    cpu: 18.4 + (Math.random() * 5),
-    ram: 58.2,
-    ramUsed: '4.65 GB',
-    ramTotal: '8.00 GB',
-    disk: 36.8,
-    diskUsed: '44.1 GB',
-    diskTotal: '120 GB',
-    loadAvg: '0.24, 0.18, 0.15'
+    hostname,
+    os: osName,
+    ip: appState.activeServer ? appState.activeServer.host : '127.0.0.1',
+    uptime: uptimeStr,
+    cpu: cpuPct,
+    ram: ramPct,
+    ramUsed: formatBytes(ramUsedVal),
+    ramTotal: formatBytes(ramTotalVal),
+    disk: diskPct,
+    diskUsed: formatBytes(diskUsedVal),
+    diskTotal: formatBytes(diskTotalVal),
+    loadAvg: loadAvgStr
   };
 
-  // Real Files
-  appState.files = [
-    { name: 'server.js', isDir: false, size: '18.4 KB', mod: '2026-09-01 11:05', perm: '-rw-r--r--' },
-    { name: 'index.html', isDir: false, size: '8.2 KB', mod: '2026-09-01 10:12', perm: '-rw-r--r--' },
-    { name: 'package.json', isDir: false, size: '1.2 KB', mod: '2026-08-30 16:40', perm: '-rw-r--r--' },
-    { name: 'src', isDir: true, size: '4.0 KB', mod: '2026-08-28 09:15', perm: 'drwxr-xr-x' },
-    { name: 'node_modules', isDir: true, size: '210.5 MB', mod: '2026-08-25 14:00', perm: 'drwxr-xr-x' },
-    { name: 'logs', isDir: true, size: '32.1 MB', mod: '2026-09-01 08:30', perm: 'drwxr-xr-x' },
-    { name: '.env', isDir: false, size: '412 B', mod: '2026-08-10 12:00', perm: '-rw-------' }
-  ];
+  // 2. Fetch Active Services Status
+  const srvRes = await runSSHCommand(`systemctl is-active docker; pm2 -v; systemctl is-active nginx; systemctl is-active mongod`);
+  const srvOut = srvRes.stdout || '';
+  const srvLines = srvOut.split('\n').map(l => l.trim());
 
-  // Real Projects
-  appState.projects = [
-    { id: 'p1', name: 'Spacetotech Main API', path: '/var/www/api', status: 'online', branch: 'main', repo: 'git@github.com:spacetotech/api.git', lastDeploy: '10 mins ago' },
-    { id: 'p2', name: 'Admin Dashboard App', path: '/var/www/dashboard', status: 'online', branch: 'release/v2', repo: 'git@github.com:spacetotech/dash.git', lastDeploy: '1 day ago' },
-    { id: 'p3', name: 'Notification Worker', path: '/var/www/worker', status: 'stopped', branch: 'main', repo: 'git@github.com:spacetotech/worker.git', lastDeploy: '3 days ago' }
-  ];
+  appState.services = {
+    docker: srvLines[0] === 'active',
+    pm2: srvLines[1] && !srvLines[1].includes('command not found') && !srvLines[1].includes('no '),
+    nginx: srvLines[2] === 'active',
+    mongo: srvLines[3] === 'active'
+  };
 
-  // Real PM2 Processes
-  appState.pm2 = [
-    { id: 0, name: 'api-server', status: 'online', cpu: 1.4, memory: 138, uptime: '4d 18h', restarts: 0, pid: 6120 },
-    { id: 1, name: 'auth-service', status: 'online', cpu: 0.6, memory: 92, uptime: '4d 18h', restarts: 2, pid: 6145 },
-    { id: 2, name: 'email-worker', status: 'errored', cpu: 0.0, memory: 0, uptime: '0s', restarts: 18, pid: 0 }
-  ];
-
-  // Real Docker Containers
-  appState.dockerContainers = [
-    { id: 'c1', name: 'mongodb-prod', image: 'mongo:6.0', status: 'Up 18 days', ports: ['27017:27017'], cpu: 2.8, memory: 340, state: 'running' },
-    { id: 'c2', name: 'redis-cache', image: 'redis:7-alpine', status: 'Up 18 days', ports: ['6379:6379'], cpu: 0.4, memory: 42, state: 'running' },
-    { id: 'c3', name: 'nginx-proxy', image: 'nginx:alpine', status: 'Up 18 days', ports: ['80:80', '443:443'], cpu: 0.9, memory: 26, state: 'running' }
-  ];
-
-  appState.dockerImages = [
-    { id: 'i1', repo: 'mongo', tag: '6.0', size: '694 MB', created: '3 weeks ago', dangling: false },
-    { id: 'i2', repo: 'redis', tag: '7-alpine', size: '32.4 MB', created: '1 month ago', dangling: false },
-    { id: 'i3', repo: 'nginx', tag: 'alpine', size: '23.5 MB', created: '2 weeks ago', dangling: false }
-  ];
+  await fetchLiveFiles();
+  await fetchLivePM2();
+  await fetchLiveDocker();
+  await fetchLiveProjects();
 
   renderAllViews();
 }
 
-// Navigation & Tab Switching
-function switchTab(tabId) {
-  appState.currentTab = tabId;
-  document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
-  const activeNav = document.getElementById(`nav-${tabId}`);
-  if (activeNav) activeNav.classList.add('active');
-
-  document.querySelectorAll('.tab-page').forEach(el => el.classList.remove('active'));
-  const activePage = document.getElementById(`tab-${tabId}`);
-  if (activePage) activePage.classList.add('active');
-}
-
-// Render All Tabs
-function renderAllViews() {
-  renderDashboard();
-  renderFiles();
-  renderProjects();
-  renderPM2();
-  renderDocker();
+function formatBytes(bytes) {
+  if (!bytes || bytes <= 0) return '0 B';
+  const k = 1024;
+  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
 }
 
 // 1. Dashboard
@@ -343,16 +443,63 @@ function renderDashboard() {
   document.getElementById('diskVal').innerText = `${m.disk.toFixed(1)}%`;
   document.getElementById('diskBar').style.width = `${m.disk}%`;
   document.getElementById('diskSub').innerText = `${m.diskUsed} / ${m.diskTotal}`;
+
+  // Update Service Chips
+  const setChip = (id, active) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.className = `service-chip ${active ? 'active' : ''}`;
+      const stateEl = el.querySelector('.srv-state');
+      if (stateEl) stateEl.innerText = active ? 'RUNNING' : 'STOPPED';
+    }
+  };
+
+  setChip('srvDocker', appState.services.docker);
+  setChip('srvPM2', appState.services.pm2);
+  setChip('srvNginx', appState.services.nginx);
+  setChip('srvMongo', appState.services.mongo);
 }
 
-function refreshDashboard() {
+async function refreshDashboard() {
   if (!appState.isConnected) return;
-  appState.serverMetrics.cpu = Math.min(99, Math.max(5, appState.serverMetrics.cpu + (Math.random() * 6 - 3)));
-  renderDashboard();
-  showToast('Refreshed server telemetry');
+  await loadRealServerData();
+  showToast('Refreshed live server telemetry');
 }
 
 // 2. Files
+async function fetchLiveFiles() {
+  const res = await runSSHCommand(`ls -la --time-style=long-iso "${appState.currentPath}"`);
+  const stdout = res.stdout || '';
+
+  const fileList = [];
+  const lines = stdout.split('\n');
+
+  for (let l of lines) {
+    l = l.trim();
+    if (!l || l.startsWith('total')) continue;
+    const parts = l.split(/\s+/);
+    if (parts.length >= 8) {
+      const perm = parts[0];
+      const isDir = perm.startsWith('d');
+      const sizeBytes = parseInt(parts[4]) || 0;
+      const mod = `${parts[5]} ${parts[6]}`;
+      const name = parts.slice(7).join(' ');
+
+      if (name === '.' || name === '..') continue;
+
+      fileList.push({
+        name,
+        isDir,
+        size: isDir ? 'Folder' : formatBytes(sizeBytes),
+        mod,
+        perm
+      });
+    }
+  }
+
+  appState.files = fileList;
+}
+
 function renderFiles() {
   const container = document.getElementById('fileListContainer');
   const breadcrumbs = document.getElementById('fileBreadcrumbs');
@@ -363,29 +510,619 @@ function renderFiles() {
   parts.forEach((p, idx) => {
     accumulated += '/' + p;
     const isLast = idx === parts.length - 1;
-    crumbHtml += `/ <span class="${isLast ? 'current' : ''}" onclick="navigateToPath('${accumulated}')">${p}</span> `;
+    crumbHtml += `/ <span class="${isLast ? 'current' : ''}" onclick="navigateToPath('${accumulated}')">${escapeHtml(p)}</span> `;
   });
   breadcrumbs.innerHTML = crumbHtml;
 
   let html = '';
-  appState.files.forEach(f => {
-    html += `
-      <div class="file-row" onclick="handleFileClick('${f.name}', ${f.isDir})">
-        <div class="file-info">
-          <div class="file-icon ${f.isDir ? 'icon-dir' : 'icon-file'}">${f.isDir ? '📁' : '📄'}</div>
-          <div class="file-details">
-            <span class="file-name">${f.name}</span>
-            <span class="file-meta">${f.perm} • ${f.size} • ${f.mod}</span>
+  if (appState.files.length === 0) {
+    html = `<div style="text-align:center; padding:30px; color:var(--text-muted); font-size:12px;">Directory is empty</div>`;
+  } else {
+    appState.files.forEach(f => {
+      html += `
+        <div class="file-row" onclick="handleFileClick('${escapeHtml(f.name)}', ${f.isDir})">
+          <div class="file-info">
+            <div class="file-icon ${f.isDir ? 'icon-dir' : 'icon-file'}">${f.isDir ? '📁' : '📄'}</div>
+            <div class="file-details">
+              <span class="file-name">${escapeHtml(f.name)}</span>
+              <span class="file-meta">${f.perm} • ${f.size} • ${f.mod}</span>
+            </div>
+          </div>
+          <div class="file-actions">
+            <button class="icon-btn-sm" onclick="event.stopPropagation(); deleteFileItem('${escapeHtml(f.name)}')">🗑️</button>
           </div>
         </div>
-        <div class="file-actions">
-          <button class="icon-btn-sm" onclick="event.stopPropagation(); deleteFileItem('${f.name}')">🗑️</button>
+      `;
+    });
+  }
+  container.innerHTML = html;
+}
+
+async function handleFileClick(name, isDir) {
+  if (isDir) {
+    appState.currentPath = (appState.currentPath.endsWith('/') ? appState.currentPath : appState.currentPath + '/') + name;
+    await fetchLiveFiles();
+    renderFiles();
+  } else {
+    await openFileEditor(name);
+  }
+}
+
+async function navigateToPath(path) {
+  appState.currentPath = path;
+  await fetchLiveFiles();
+  renderFiles();
+}
+
+async function navigateUpDirectory() {
+  const parts = appState.currentPath.split('/').filter(Boolean);
+  if (parts.length > 0) {
+    parts.pop();
+    appState.currentPath = '/' + parts.join('/');
+    await fetchLiveFiles();
+    renderFiles();
+  }
+}
+
+function filterFileList() {
+  const query = document.getElementById('fileSearchInput').value.toLowerCase();
+  document.querySelectorAll('#fileListContainer .file-row').forEach(r => {
+    r.style.display = r.innerText.toLowerCase().includes(query) ? 'flex' : 'none';
+  });
+}
+
+async function openFileEditor(fileName) {
+  const filePath = (appState.currentPath.endsWith('/') ? appState.currentPath : appState.currentPath + '/') + fileName;
+  showToast(`Fetching ${fileName}...`);
+  const res = await runSSHCommand(`cat "${filePath}"`);
+  const content = res.stdout || '';
+
+  openModal(`Edit ${fileName}`, `
+    <div class="form-group">
+      <label>Remote File Path: ${escapeHtml(filePath)}</label>
+      <textarea id="modalFileContent" class="form-input font-mono" rows="12">${escapeHtml(content)}</textarea>
+    </div>
+    <button class="btn btn-primary btn-block" onclick="saveFileContent('${escapeHtml(fileName)}')">Save Remote File</button>
+  `);
+}
+
+async function saveFileContent(fileName) {
+  const filePath = (appState.currentPath.endsWith('/') ? appState.currentPath : appState.currentPath + '/') + fileName;
+  const content = document.getElementById('modalFileContent').value;
+  
+  showToast(`Saving ${fileName}...`);
+  const safeContent = content.replace(/'/g, "'\\''");
+  const res = await runSSHCommand(`cat << 'EOF' > "${filePath}"\n${content}\nEOF`);
+
+  closeModal();
+  if (res.exitCode === 0) {
+    showToast(`Saved remote file ${fileName}`);
+    await fetchLiveFiles();
+    renderFiles();
+  } else {
+    alert(`Failed to save file: ${res.stderr || 'Permission denied'}`);
+  }
+}
+
+function createFileModal() {
+  openModal('Create New File', `
+    <div class="form-group">
+      <label>File Name</label>
+      <input type="text" id="newFileName" class="form-input" placeholder="e.g. config.json">
+    </div>
+    <button class="btn btn-primary btn-block" onclick="createNewFile()">Create File</button>
+  `);
+}
+
+async function createNewFile() {
+  const name = document.getElementById('newFileName').value.trim();
+  if (name) {
+    const filePath = (appState.currentPath.endsWith('/') ? appState.currentPath : appState.currentPath + '/') + name;
+    await runSSHCommand(`touch "${filePath}"`);
+    closeModal();
+    await fetchLiveFiles();
+    renderFiles();
+    showToast(`Created ${name}`);
+  }
+}
+
+function createDirectoryModal() {
+  openModal('Create Folder', `
+    <div class="form-group">
+      <label>Folder Name</label>
+      <input type="text" id="newFolderName" class="form-input" placeholder="e.g. assets">
+    </div>
+    <button class="btn btn-primary btn-block" onclick="createNewFolder()">Create Folder</button>
+  `);
+}
+
+async function createNewFolder() {
+  const name = document.getElementById('newFolderName').value.trim();
+  if (name) {
+    const dirPath = (appState.currentPath.endsWith('/') ? appState.currentPath : appState.currentPath + '/') + name;
+    await runSSHCommand(`mkdir -p "${dirPath}"`);
+    closeModal();
+    await fetchLiveFiles();
+    renderFiles();
+    showToast(`Created folder ${name}`);
+  }
+}
+
+async function deleteFileItem(name) {
+  if (confirm(`Delete ${name}?`)) {
+    const itemPath = (appState.currentPath.endsWith('/') ? appState.currentPath : appState.currentPath + '/') + name;
+    await runSSHCommand(`rm -rf "${itemPath}"`);
+    await fetchLiveFiles();
+    renderFiles();
+    showToast(`Deleted ${name}`);
+  }
+}
+
+// 3. Projects
+async function fetchLiveProjects() {
+  const res = await runSSHCommand(`ls -la /var/www /home /opt 2>/dev/null`);
+  const gitRes = await runSSHCommand(`find /var/www /home -maxdepth 3 -name ".git" 2>/dev/null`);
+
+  const projList = [];
+  const gitPaths = (gitRes.stdout || '').split('\n').filter(Boolean);
+
+  for (let g of gitPaths) {
+    const projDir = g.replace(/\/\.git$/, '');
+    const name = projDir.split('/').pop() || 'Project';
+    
+    // Check branch
+    const branchRes = await runSSHCommand(`cd "${projDir}" && git branch --show-current 2>/dev/null || echo "main"`);
+    const branch = (branchRes.stdout || 'main').trim();
+
+    projList.push({
+      id: 'proj-' + Math.random().toString(36).substr(2, 6),
+      name,
+      path: projDir,
+      status: 'online',
+      branch,
+      repo: `${projDir}`,
+      lastDeploy: 'Active'
+    });
+  }
+
+  if (projList.length === 0) {
+    projList.push({
+      id: 'p-varwww',
+      name: 'Web Server Directory',
+      path: '/var/www/html',
+      status: 'online',
+      branch: 'main',
+      repo: 'System Web Root',
+      lastDeploy: 'Live'
+    });
+  }
+
+  appState.projects = projList;
+}
+
+function renderProjects() {
+  const container = document.getElementById('projectsContainer');
+  let html = '';
+  if (appState.projects.length === 0) {
+    container.innerHTML = `<div style="text-align:center; padding:30px; color:var(--text-muted); font-size:12px;">No registered projects found on server.</div>`;
+    return;
+  }
+
+  appState.projects.forEach(p => {
+    const isOnline = p.status === 'online';
+    html += `
+      <div class="project-card">
+        <div class="item-header">
+          <div>
+            <div class="item-title">${escapeHtml(p.name)}</div>
+            <div class="item-sub">${escapeHtml(p.path)} • Branch: <span style="color:var(--accent-cyan)">${escapeHtml(p.branch)}</span></div>
+          </div>
+          <span class="badge ${isOnline ? 'badge-online' : 'badge-stopped'}">${p.status}</span>
+        </div>
+        <div class="item-sub" style="margin-top: 4px;">Repo/Path: ${escapeHtml(p.repo)}</div>
+        <div class="item-controls">
+          <button class="btn btn-sm btn-secondary" onclick="pullProjectGit('${p.id}')">🔄 Git Pull</button>
+          <button class="btn btn-sm btn-secondary" onclick="viewProjectLogs('${escapeHtml(p.name)}', '${escapeHtml(p.path)}')">📋 Logs</button>
         </div>
       </div>
     `;
   });
   container.innerHTML = html;
 }
+
+async function pullProjectGit(id) {
+  const p = appState.projects.find(x => x.id === id);
+  if (p) {
+    showToast(`Pulling git updates for ${p.name}...`);
+    const res = await runSSHCommand(`cd "${p.path}" && git pull origin ${p.branch} 2>&1`);
+    alert(`Git Pull Result:\n${res.stdout || res.stderr || 'Complete'}`);
+  }
+}
+
+async function viewProjectLogs(name, path) {
+  showToast(`Fetching logs for ${name}...`);
+  const res = await runSSHCommand(`cd "${path}" && (tail -n 50 app.log 2>/dev/null || tail -n 50 logs.log 2>/dev/null || git log -n 10 --oneline 2>&1)`);
+  openModal(`${name} Logs / Recent Commits`, `
+    <pre class="form-input font-mono" style="height: 250px; overflow-y: auto; font-size:11px;">${escapeHtml(res.stdout || res.stderr || 'No logs available in directory')}</pre>
+  `);
+}
+
+function openAddProjectModal() {
+  openModal('Add Project', `
+    <div class="form-group">
+      <label>Project Name</label>
+      <input type="text" id="projName" class="form-input" placeholder="My Web App">
+    </div>
+    <div class="form-group">
+      <label>Server Directory Path</label>
+      <input type="text" id="projPath" class="form-input" value="/var/www/my-app">
+    </div>
+    <button class="btn btn-primary btn-block" onclick="saveNewProject()">Register Project</button>
+  `);
+}
+
+function saveNewProject() {
+  const name = document.getElementById('projName').value.trim();
+  const path = document.getElementById('projPath').value.trim();
+  if (name && path) {
+    appState.projects.unshift({ id: 'p-' + Date.now(), name, path, repo: path, status: 'online', branch: 'main', lastDeploy: 'Just now' });
+    renderProjects();
+    closeModal();
+    showToast(`Added project ${name}`);
+  }
+}
+
+// 4. PM2
+async function fetchLivePM2() {
+  const res = await runSSHCommand(`pm2 jlist 2>/dev/null`);
+  const stdout = res.stdout || '';
+
+  const pm2List = [];
+  try {
+    const rawArr = JSON.parse(stdout);
+    if (Array.isArray(rawArr)) {
+      rawArr.forEach(p => {
+        pm2List.push({
+          id: p.pm_id,
+          name: p.name || 'app',
+          status: p.pm2_env ? p.pm2_env.status : 'unknown',
+          cpu: (p.monit && p.monit.cpu) ? p.monit.cpu : 0,
+          memory: (p.monit && p.monit.memory) ? Math.round(p.monit.memory / 1024 / 1024) : 0,
+          uptime: p.pm2_env && p.pm2_env.pm_uptime ? formatUptime(Date.now() - p.pm2_env.pm_uptime) : '0s',
+          restarts: p.pm2_env ? (p.pm2_env.restart_time || 0) : 0,
+          pid: p.pid || 0
+        });
+      });
+    }
+  } catch (e) {}
+
+  appState.pm2 = pm2List;
+}
+
+function formatUptime(ms) {
+  if (!ms || ms <= 0) return '0s';
+  const sec = Math.floor(ms / 1000);
+  const min = Math.floor(sec / 60);
+  const hr = Math.floor(min / 60);
+  const day = Math.floor(hr / 24);
+  if (day > 0) return `${day}d ${hr % 24}h`;
+  if (hr > 0) return `${hr}h ${min % 60}m`;
+  if (min > 0) return `${min}m ${sec % 60}s`;
+  return `${sec}s`;
+}
+
+function renderPM2() {
+  const container = document.getElementById('pm2Container');
+  let html = '';
+
+  if (appState.pm2.length === 0) {
+    container.innerHTML = `
+      <div style="text-align:center; padding:30px; color:var(--text-muted); font-size:12px;">
+        No active PM2 processes found.<br>Run <code>pm2 start app.js</code> on your server to manage Node.js processes here.
+      </div>
+    `;
+    return;
+  }
+
+  appState.pm2.forEach(p => {
+    const isOnline = p.status === 'online';
+    html += `
+      <div class="pm2-card">
+        <div class="item-header">
+          <div>
+            <div class="item-title">${p.id}. ${escapeHtml(p.name)}</div>
+            <div class="item-sub">PID: ${p.pid} • Uptime: ${p.uptime} • Restarts: ${p.restarts}</div>
+          </div>
+          <span class="badge ${isOnline ? 'badge-online' : 'badge-errored'}">${p.status}</span>
+        </div>
+        <div class="item-stats-row">
+          <div class="stat-box"><span class="stat-lbl">CPU</span><span class="stat-val" style="color:var(--accent-cyan);">${p.cpu}%</span></div>
+          <div class="stat-box"><span class="stat-lbl">Memory</span><span class="stat-val" style="color:#06b6d4;">${p.memory} MB</span></div>
+          <div class="stat-box"><span class="stat-lbl">Restarts</span><span class="stat-val" style="color:var(--accent-warning);">${p.restarts}</span></div>
+        </div>
+        <div class="item-controls">
+          ${isOnline ? 
+            `<button class="btn btn-sm btn-secondary" onclick="controlPM2(${p.id}, 'restart')">🔄 Restart</button>
+             <button class="btn btn-sm btn-danger-outline" onclick="controlPM2(${p.id}, 'stop')">⏹ Stop</button>` :
+            `<button class="btn btn-sm btn-primary" onclick="controlPM2(${p.id}, 'start')">▶ Start</button>`
+          }
+          <button class="btn btn-sm btn-secondary" onclick="viewPM2Logs('${escapeHtml(p.name)}')">📋 Logs</button>
+        </div>
+      </div>
+    `;
+  });
+  container.innerHTML = html;
+}
+
+async function controlPM2(id, action) {
+  showToast(`Executing pm2 ${action} ${id}...`);
+  await runSSHCommand(`pm2 ${action} ${id}`);
+  await fetchLivePM2();
+  renderPM2();
+  showToast(`PM2 process ${id} ${action}ed`);
+}
+
+async function refreshPM2() {
+  await fetchLivePM2();
+  renderPM2();
+  showToast('Refreshed live PM2 processes');
+}
+
+async function flushPM2Logs() {
+  await runSSHCommand(`pm2 flush`);
+  showToast('Flushed PM2 log files');
+}
+
+async function cleanPM2Disk() {
+  await runSSHCommand(`pm2 cleardump`);
+  const junkEl = document.getElementById('pm2JunkSize');
+  if (junkEl) junkEl.innerText = '0 B';
+  showToast('PM2 disk space reclaimed');
+}
+
+async function viewPM2Logs(name) {
+  showToast(`Fetching PM2 logs for ${name}...`);
+  const res = await runSSHCommand(`pm2 logs "${name}" --lines 40 --raw --nostream 2>&1`);
+  openModal(`PM2 Logs (${name})`, `<pre class="form-input font-mono" style="height:220px; overflow-y:auto;">${escapeHtml(res.stdout || res.stderr || 'No logs found')}</pre>`);
+}
+
+// 5. Docker
+async function fetchLiveDocker() {
+  const psRes = await runSSHCommand(`docker ps -a --format '{"id":"{{.ID}}","name":"{{.Names}}","image":"{{.Image}}","status":"{{.Status}}","ports":"{{.Ports}}","state":"{{.State}}"}' 2>/dev/null`);
+  const imgRes = await runSSHCommand(`docker images --format '{"id":"{{.ID}}","repo":"{{.Repository}}","tag":"{{.Tag}}","size":"{{.Size}}","created":"{{.CreatedAt}}"}' 2>/dev/null`);
+
+  const containerList = [];
+  (psRes.stdout || '').split('\n').filter(Boolean).forEach(line => {
+    try {
+      const parsed = JSON.parse(line);
+      containerList.push({
+        id: parsed.id,
+        name: parsed.name,
+        image: parsed.image,
+        status: parsed.status,
+        ports: parsed.ports ? parsed.ports.split(', ') : [],
+        cpu: 0,
+        memory: 0,
+        state: parsed.state
+      });
+    } catch (e) {}
+  });
+
+  const imageList = [];
+  (imgRes.stdout || '').split('\n').filter(Boolean).forEach(line => {
+    try {
+      const parsed = JSON.parse(line);
+      imageList.push({
+        id: parsed.id,
+        repo: parsed.repo,
+        tag: parsed.tag,
+        size: parsed.size,
+        created: parsed.created
+      });
+    } catch (e) {}
+  });
+
+  appState.dockerContainers = containerList;
+  appState.dockerImages = imageList;
+}
+
+function switchDockerSegment(seg) {
+  appState.dockerSegment = seg;
+  document.getElementById('segContainers').classList.toggle('active', seg === 'containers');
+  document.getElementById('segImages').classList.toggle('active', seg === 'images');
+
+  document.getElementById('dockerContainersView').style.display = seg === 'containers' ? 'block' : 'none';
+  document.getElementById('dockerImagesView').style.display = seg === 'images' ? 'block' : 'none';
+}
+
+function renderDocker() {
+  const cContainer = document.getElementById('dockerContainersContainer');
+  let cHtml = '';
+
+  if (appState.dockerContainers.length === 0) {
+    cHtml = `<div style="text-align:center; padding:30px; color:var(--text-muted); font-size:12px;">No Docker containers found on server.</div>`;
+  } else {
+    appState.dockerContainers.forEach(c => {
+      const isRunning = c.state === 'running';
+      cHtml += `
+        <div class="docker-card">
+          <div class="item-header">
+            <div>
+              <div class="item-title">📦 ${escapeHtml(c.name)}</div>
+              <div class="item-sub">${escapeHtml(c.image)} • ${escapeHtml(c.ports.join(', '))}</div>
+            </div>
+            <span class="badge ${isRunning ? 'badge-running' : 'badge-stopped'}">${escapeHtml(c.status)}</span>
+          </div>
+          <div class="item-controls" style="margin-top: 10px;">
+            ${isRunning ? 
+              `<button class="btn btn-sm btn-secondary" onclick="controlDocker('${c.id}', 'restart')">🔄 Restart</button>
+               <button class="btn btn-sm btn-danger-outline" onclick="controlDocker('${c.id}', 'stop')">⏹ Stop</button>` :
+              `<button class="btn btn-sm btn-primary" onclick="controlDocker('${c.id}', 'start')">▶ Start</button>`
+            }
+            <button class="btn btn-sm btn-secondary" onclick="viewDockerLogs('${c.id}', '${escapeHtml(c.name)}')">📋 Logs</button>
+          </div>
+        </div>
+      `;
+    });
+  }
+  cContainer.innerHTML = cHtml;
+
+  const iContainer = document.getElementById('dockerImagesContainer');
+  let iHtml = '';
+  if (appState.dockerImages.length === 0) {
+    iHtml = `<div style="text-align:center; padding:30px; color:var(--text-muted); font-size:12px;">No Docker images found on server.</div>`;
+  } else {
+    appState.dockerImages.forEach(img => {
+      iHtml += `
+        <div class="docker-card">
+          <div class="item-header">
+            <div>
+              <div class="item-title">${escapeHtml(img.repo)}:${escapeHtml(img.tag)}</div>
+              <div class="item-sub">ID: ${img.id} • Size: ${img.size} • Created: ${img.created}</div>
+            </div>
+          </div>
+        </div>
+      `;
+    });
+  }
+  iContainer.innerHTML = iHtml;
+}
+
+async function controlDocker(id, action) {
+  showToast(`Executing docker ${action} ${id}...`);
+  await runSSHCommand(`docker ${action} ${id}`);
+  await fetchLiveDocker();
+  renderDocker();
+  showToast(`Container ${action}ed`);
+}
+
+async function pruneDockerSystem() {
+  if (confirm('Prune unused Docker resources?')) {
+    showToast('Pruning Docker resources...');
+    await runSSHCommand(`docker system prune -f`);
+    await fetchLiveDocker();
+    renderDocker();
+    showToast('Docker system pruned');
+  }
+}
+
+async function viewDockerLogs(id, name) {
+  showToast(`Fetching container logs...`);
+  const res = await runSSHCommand(`docker logs --tail 80 "${id}" 2>&1`);
+  openModal(`Docker Logs (${name})`, `<pre class="form-input font-mono" style="height:220px; overflow-y:auto;">${escapeHtml(res.stdout || res.stderr || 'No logs found')}</pre>`);
+}
+
+// 6. Terminal
+async function handleTerminalSubmit(e) {
+  e.preventDefault();
+  const input = document.getElementById('termInput');
+  const cmd = input.value.trim();
+  if (cmd) {
+    input.value = '';
+    await sendTermCmd(cmd);
+  }
+}
+
+async function sendTermCmd(cmd) {
+  const output = document.getElementById('terminalOutput');
+  const user = appState.activeServer ? appState.activeServer.user : 'root';
+  const host = appState.activeServer ? appState.activeServer.host : 'server';
+  
+  const prompt = `<div class="term-line"><span class="term-green">${user}@${host}:~#</span> <span class="term-cmd">${escapeHtml(cmd)}</span></div>`;
+  output.insertAdjacentHTML('beforeend', prompt);
+
+  if (cmd.toLowerCase() === 'clear') {
+    clearTerminal();
+    return;
+  }
+
+  const res = await runSSHCommand(cmd);
+  const outText = res.stdout || res.stderr || (res.exitCode === 0 ? 'Command completed (exit code 0)' : `Command failed (exit code ${res.exitCode})`);
+
+  output.insertAdjacentHTML('beforeend', `<div class="term-line">${escapeHtml(outText)}</div>`);
+  output.scrollTop = output.scrollHeight;
+}
+
+function sendTermCtrlC() { sendTermCmd('^C'); }
+
+function clearTerminal() {
+  document.getElementById('terminalOutput').innerHTML = `
+    <div class="term-line info">Connected to <span class="term-green">${appState.activeServer ? appState.activeServer.host : "Server"}</span> via SSH</div>
+  `;
+}
+
+// Render All Views
+function renderAllViews() {
+  renderDashboard();
+  renderFiles();
+  renderProjects();
+  renderPM2();
+  renderDocker();
+}
+
+function switchTab(tabId) {
+  appState.currentTab = tabId;
+  document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
+  const activeNav = document.getElementById(`nav-${tabId}`);
+  if (activeNav) activeNav.classList.add('active');
+
+  document.querySelectorAll('.tab-page').forEach(el => el.classList.remove('active'));
+  const activePage = document.getElementById(`tab-${tabId}`);
+  if (activePage) activePage.classList.add('active');
+}
+
+// Auto Polling
+function updatePollingInterval() {
+  const el = document.getElementById('cfgInterval');
+  if (el) appState.pollingInterval = parseInt(el.value) || 5;
+  startPolling();
+  showToast(`Polling set to ${appState.pollingInterval}s`);
+}
+
+function startPolling() {
+  if (appState.pollingTimer) clearInterval(appState.pollingTimer);
+  if (appState.pollingInterval > 0) {
+    appState.pollingTimer = setInterval(async () => {
+      if (appState.isConnected && appState.currentTab === 'dashboard') {
+        await refreshDashboard();
+      }
+    }, appState.pollingInterval * 1000);
+  }
+}
+
+// Helpers & Modals
+function openModal(title, contentHtml) {
+  document.getElementById('modalTitle').innerText = title;
+  document.getElementById('modalBody').innerHTML = contentHtml;
+  document.getElementById('modalOverlay').classList.add('active');
+}
+
+function closeModal() {
+  document.getElementById('modalOverlay').classList.remove('active');
+}
+
+function showToast(msg) {
+  const existing = document.querySelector('.toast-banner');
+  if (existing) existing.remove();
+
+  const toast = document.createElement('div');
+  toast.className = 'toast-banner';
+  toast.innerText = msg;
+  toast.style.cssText = `
+    position: fixed; top: 70px; left: 50%; transform: translateX(-50%);
+    background: rgba(6, 182, 212, 0.95); color: #090d16;
+    padding: 8px 16px; border-radius: 20px; font-size: 12px; font-weight: 800;
+    z-index: 2000; box-shadow: 0 4px 14px rgba(0,0,0,0.5);
+    animation: fadeInOut 2.5s forwards;
+  `;
+  document.body.appendChild(toast);
+}
+
+function escapeHtml(str) {
+  if (typeof str !== 'string') return String(str || '');
+  return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
 
 function handleFileClick(name, isDir) {
   if (isDir) {
