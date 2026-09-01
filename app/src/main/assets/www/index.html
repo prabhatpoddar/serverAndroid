@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>OpsDeck Mobile</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="app" class="app-container">
+    
+    <!-- OPSDECK LOGIN / CONNECT OVERLAY SCREEN -->
+    <div id="loginScreen" class="login-screen-overlay">
+      <div class="login-modal-panel">
+        <!-- Login Header -->
+        <div class="login-header">
+          <div class="ops-logo-badge">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+              <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>
+            </svg>
+          </div>
+          <div class="ops-header-text">
+            <h1 class="ops-title">OpsDeck</h1>
+            <p class="ops-subtitle">SSH into your servers</p>
+          </div>
+        </div>
+
+        <!-- Login Mobile Segmented Tabs -->
+        <div class="login-segmented-control">
+          <button class="login-seg-btn active" id="segSavedLogins" onclick="switchLoginSegment('saved')">Saved Servers</button>
+          <button class="login-seg-btn" id="segNewConnect" onclick="switchLoginSegment('form')">+ SSH Connect</button>
+        </div>
+
+        <!-- Login Panel Body -->
+        <div class="login-body-layout">
+          <!-- Left Column: Saved Logins -->
+          <div class="saved-servers-column" id="colSavedLogins">
+            <div class="column-header">
+              <span>Saved Servers</span>
+              <button class="btn-text-cyan" onclick="prepareNewServerForm()">+ New</button>
+            </div>
+            <div class="saved-servers-list" id="savedServersContainer">
+              <!-- Rendered via JS -->
+            </div>
+          </div>
+
+          <!-- Right Column: SSH Connect Form -->
+          <div class="ssh-form-column" id="colSSHForm">
+            <div class="form-column-header">
+              <h3>SSH Connect</h3>
+              <p class="mono-sub">ssh -p PORT user@host</p>
+            </div>
+
+            <form id="opsConnectForm" onsubmit="handleOpsConnectSubmit(event)">
+              <div class="form-group">
+                <label>Server Name</label>
+                <input type="text" class="form-input" id="opsName" placeholder="RnD / Production" required>
+              </div>
+
+              <div class="form-row">
+                <div class="form-group flex-2">
+                  <label>Host</label>
+                  <input type="text" class="form-input" id="opsHost" placeholder="192.168.1.100 or 010-p" required>
+                </div>
+                <div class="form-group flex-1">
+                  <label>Port</label>
+                  <input type="number" class="form-input" id="opsPort" value="22" required>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label>Username</label>
+                <input type="text" class="form-input" id="opsUser" placeholder="root or prabhat_stt" required>
+              </div>
+
+              <div class="form-group">
+                <label>Auth Type</label>
+                <select class="form-input" id="opsAuthType" onchange="toggleOpsAuthFields()">
+                  <option value="password">Password</option>
+                  <option value="key">SSH Private Key</option>
+                </select>
+              </div>
+
+              <div class="form-group" id="opsPasswordGroup">
+                <label>Password</label>
+                <input type="password" class="form-input" id="opsPassword" placeholder="leave blank for SSH key">
+              </div>
+
+              <div class="form-group" id="opsKeyGroup" style="display: none;">
+                <label>SSH Private Key (PEM)</label>
+                <textarea class="form-input font-mono" id="opsKeyText" rows="3" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+              </div>
+
+              <div class="sudo-toggle-card">
+                <div class="sudo-row">
+                  <div>
+                    <span class="sudo-title">Become sudo user</span>
+                    <span class="sudo-sub">Run dashboard, files, and terminal as root</span>
+                  </div>
+                  <label class="toggle-switch">
+                    <input type="checkbox" id="opsSudoToggle" onchange="toggleSudoPasswordInput()">
+                    <span class="slider"></span>
+                  </label>
+                </div>
+                <div class="form-group" id="opsSudoPassGroup" style="display: none; margin-top: 10px;">
+                  <label>Sudo Password</label>
+                  <input type="password" class="form-input" id="opsSudoPassword" placeholder="Enter root/sudo password">
+                </div>
+              </div>
+
+              <button type="submit" class="btn btn-primary btn-block btn-lg" id="btnConnectSubmit">
+                <span id="btnConnectText">Connect to Server</span>
+                <span id="btnConnectSpinner" class="spinner" style="display: none;"></span>
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- MAIN APP SCREEN (WHEN CONNECTED) -->
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="header-left">
+        <div class="brand">
+          <div class="brand-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
+              <rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect>
+              <line x1="6" y1="6" x2="6.01" y2="6"></line>
+              <line x1="6" y1="18" x2="6.01" y2="18"></line>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <span class="brand-title">OpsDeck</span>
+            <span class="brand-badge" id="connStatus">CONNECTED</span>
+          </div>
+        </div>
+      </div>
+      <div class="header-right">
+        <div class="server-pill" id="activeServerPill" onclick="openLoginScreen()">
+          <span class="pulse-dot"></span>
+          <span id="headerServerName">prod-server-01</span>
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+        </div>
+        <button class="icon-btn" onclick="openLoginScreen()" title="Switch / Add Server">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="main-content">
+      <!-- 1. DASHBOARD TAB -->
+      <section id="tab-dashboard" class="tab-page active">
+        <div class="page-title-row">
+          <div>
+            <h2>Dashboard</h2>
+            <p class="subtitle">Live System Telemetry & Health</p>
+          </div>
+          <button class="btn btn-sm btn-primary" onclick="refreshDashboard()">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
+            Refresh
+          </button>
+        </div>
+
+        <!-- System Banner -->
+        <div class="card glass-card banner-card">
+          <div class="server-info-grid">
+            <div class="info-item">
+              <span class="info-label">Hostname</span>
+              <span class="info-val" id="dashHostname">production-ubuntu-22</span>
+            </div>
+            <div class="info-item">
+              <span class="info-label">OS Kernel</span>
+              <span class="info-val" id="dashOS">Ubuntu 22.04 LTS (5.15.0)</span>
+            </div>
+            <div class="info-item">
+              <span class="info-label">Public IP</span>
+              <span class="info-val highlight-ip" id="dashIP">192.168.1.100</span>
+            </div>
+            <div class="info-item">
+              <span class="info-label">Uptime</span>
+              <span class="info-val" id="dashUptime">14 days, 6 hrs</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Health Gauges -->
+        <div class="metrics-grid">
+          <div class="card metric-card">
+            <div class="metric-header">
+              <span>CPU Usage</span>
+              <span class="metric-val" id="cpuVal">24.5%</span>
+            </div>
+            <div class="progress-bar">
+              <div class="progress-fill cpu-fill" id="cpuBar" style="width: 24.5%;"></div>
+            </div>
+            <span class="metric-sub" id="loadAvg">Load: 0.45, 0.32, 0.28</span>
+          </div>
+
+          <div class="card metric-card">
+            <div class="metric-header">
+              <span>RAM Usage</span>
+              <span class="metric-val" id="ramVal">62.8%</span>
+            </div>
+            <div class="progress-bar">
+              <div class="progress-fill ram-fill" id="ramBar" style="width: 62.8%;"></div>
+            </div>
+            <span class="metric-sub" id="ramSub">5.02 GB / 8.00 GB</span>
+          </div>
+
+          <div class="card metric-card">
+            <div class="metric-header">
+              <span>Disk Storage</span>
+              <span class="metric-val" id="diskVal">41.2%</span>
+            </div>
+            <div class="progress-bar">
+              <div class="progress-fill disk-fill" id="diskBar" style="width: 41.2%;"></div>
+            </div>
+            <span class="metric-sub" id="diskSub">49.4 GB / 120 GB</span>
+          </div>
+        </div>
+
+        <!-- Service Badges -->
+        <div class="card glass-card">
+          <h3 class="card-title">Services & Daemon Status</h3>
+          <div class="service-badges-grid">
+            <div class="service-chip active" id="srvDocker">
+              <span class="status-dot"></span>
+              <span class="srv-name">Docker Engine</span>
+              <span class="srv-state">RUNNING</span>
+            </div>
+            <div class="service-chip active" id="srvPM2">
+              <span class="status-dot"></span>
+              <span class="srv-name">PM2 Manager</span>
+              <span class="srv-state">RUNNING</span>
+            </div>
+            <div class="service-chip active" id="srvNginx">
+              <span class="status-dot"></span>
+              <span class="srv-name">Nginx Web</span>
+              <span class="srv-state">RUNNING</span>
+            </div>
+            <div class="service-chip active" id="srvMongo">
+              <span class="status-dot"></span>
+              <span class="srv-name">MongoDB Database</span>
+              <span class="srv-state">RUNNING</span>
+            </div>
+            <div class="service-chip active" id="srvUFW">
+              <span class="status-dot"></span>
+              <span class="srv-name">UFW Firewall</span>
+              <span class="srv-state">ACTIVE</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Listening Ports -->
+        <div class="card glass-card">
+          <h3 class="card-title">Active Listening Ports</h3>
+          <div class="ports-flex" id="portsContainer">
+            <span class="port-tag">80 (Nginx)</span>
+            <span class="port-tag">443 (HTTPS)</span>
+            <span class="port-tag">22 (SSH)</span>
+            <span class="port-tag font-mono">3000 (API)</span>
+            <span class="port-tag font-mono">27017 (Mongo)</span>
+            <span class="port-tag font-mono">6379 (Redis)</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. FILES TAB -->
+      <section id="tab-files" class="tab-page">
+        <div class="page-title-row">
+          <div>
+            <h2>Files</h2>
+            <p class="subtitle">Remote Directory Explorer</p>
+          </div>
+          <div class="btn-group">
+            <button class="btn btn-sm btn-secondary" onclick="createDirectoryModal()">+ Folder</button>
+            <button class="btn btn-sm btn-primary" onclick="createFileModal()">+ File</button>
+          </div>
+        </div>
+
+        <div class="card glass-card path-card">
+          <button class="icon-btn-sm" onclick="navigateUpDirectory()">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
+          <div class="path-breadcrumbs" id="fileBreadcrumbs">
+            <span onclick="navigateToPath('/var')">var</span> / 
+            <span onclick="navigateToPath('/var/www')">www</span> / 
+            <span class="current">html</span>
+          </div>
+        </div>
+
+        <div class="card glass-card file-list-card">
+          <div class="file-search-row">
+            <input type="text" class="search-input" id="fileSearchInput" placeholder="Filter files..." onkeyup="filterFileList()">
+          </div>
+          <div class="file-list" id="fileListContainer">
+            <!-- Dynamic Files -->
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. PROJECTS TAB -->
+      <section id="tab-projects" class="tab-page">
+        <div class="page-title-row">
+          <div>
+            <h2>Projects</h2>
+            <p class="subtitle">Deploys & Application Hub</p>
+          </div>
+          <button class="btn btn-sm btn-primary" onclick="openAddProjectModal()">+ Add Project</button>
+        </div>
+        <div class="projects-list" id="projectsContainer">
+          <!-- Dynamic Projects -->
+        </div>
+      </section>
+
+      <!-- 4. PM2 TAB -->
+      <section id="tab-pm2" class="tab-page">
+        <div class="page-title-row">
+          <div>
+            <h2>PM2 Manager</h2>
+            <p class="subtitle">Node.js Process Supervisor</p>
+          </div>
+          <div class="btn-group">
+            <button class="btn btn-sm btn-warning" onclick="flushPM2Logs()">Flush Logs</button>
+            <button class="btn btn-sm btn-primary" onclick="refreshPM2()">Refresh</button>
+          </div>
+        </div>
+        <div class="card glass-card">
+          <div class="pm2-summary-row">
+            <div>
+              <span class="summary-label">PM2 Log & Cache Junk</span>
+              <span class="summary-value" id="pm2JunkSize">428 MB</span>
+            </div>
+            <button class="btn btn-sm btn-danger-outline" onclick="cleanPM2Disk()">Clean Junk</button>
+          </div>
+        </div>
+        <div class="pm2-process-list" id="pm2Container">
+          <!-- Dynamic PM2 -->
+        </div>
+      </section>
+
+      <!-- 5. DOCKER TAB -->
+      <section id="tab-docker" class="tab-page">
+        <div class="page-title-row">
+          <div>
+            <h2>Docker</h2>
+            <p class="subtitle">Containers & Images</p>
+          </div>
+          <button class="btn btn-sm btn-danger-outline" onclick="pruneDockerSystem()">Prune System</button>
+        </div>
+        <div class="segment-control">
+          <button class="segment-btn active" id="segContainers" onclick="switchDockerSegment('containers')">Containers</button>
+          <button class="segment-btn" id="segImages" onclick="switchDockerSegment('images')">Images</button>
+        </div>
+        <div id="dockerContainersView">
+          <div class="docker-list" id="dockerContainersContainer"></div>
+        </div>
+        <div id="dockerImagesView" style="display: none;">
+          <div class="docker-list" id="dockerImagesContainer"></div>
+        </div>
+      </section>
+
+      <!-- 6. TERMINAL TAB -->
+      <section id="tab-terminal" class="tab-page">
+        <div class="page-title-row">
+          <div>
+            <h2>Terminal</h2>
+            <p class="subtitle">Interactive Remote Shell</p>
+          </div>
+          <button class="btn btn-sm btn-secondary" onclick="clearTerminal()">Clear</button>
+        </div>
+        <div class="terminal-container">
+          <div class="terminal-output" id="terminalOutput">
+            <div class="term-line info">Connected to <span class="term-green" id="termConnectedServer">prod-server-01</span> via SSH</div>
+          </div>
+          <div class="terminal-quick-bar">
+            <button class="term-chip" onclick="sendTermCmd('ls -la')">ls -la</button>
+            <button class="term-chip" onclick="sendTermCmd('pm2 status')">pm2 status</button>
+            <button class="term-chip" onclick="sendTermCmd('docker ps')">docker ps</button>
+            <button class="term-chip" onclick="sendTermCmd('htop')">htop</button>
+            <button class="term-chip" onclick="sendTermCmd('df -h')">df -h</button>
+            <button class="term-chip" onclick="sendTermCmd('ufw status')">ufw</button>
+            <button class="term-chip" onclick="sendTermCtrlC()">Ctrl+C</button>
+          </div>
+          <form class="terminal-input-row" onsubmit="handleTerminalSubmit(event)">
+            <span class="prompt-symbol">$</span>
+            <input type="text" id="termInput" class="term-input" autocomplete="off" placeholder="Enter shell command...">
+            <button type="submit" class="btn btn-sm btn-primary">Send</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- 7. SETTINGS TAB -->
+      <section id="tab-settings" class="tab-page">
+        <div class="page-title-row">
+          <div>
+            <h2>Settings</h2>
+            <p class="subtitle">Connection & Application Preferences</p>
+          </div>
+        </div>
+        <div class="card glass-card">
+          <h3 class="card-title">Server Connection</h3>
+          <button class="btn btn-primary btn-block" onclick="openLoginScreen()">Manage & Switch Servers</button>
+        </div>
+        <div class="card glass-card">
+          <h3 class="card-title">App Preferences</h3>
+          <div class="pref-row">
+            <span>Auto Refresh (Seconds)</span>
+            <select class="form-select-sm" id="cfgInterval" onchange="updatePollingInterval()">
+              <option value="3">3 Seconds</option>
+              <option value="5" selected>5 Seconds</option>
+              <option value="10">10 Seconds</option>
+              <option value="0">Manual Only</option>
+            </select>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Navigation Bar (7 Tabs) -->
+    <nav class="bottom-nav">
+      <button class="nav-item active" onclick="switchTab('dashboard')" id="nav-dashboard">
+        <svg viewBox="0 0 24 24" class="nav-icon"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+        <span>Dash</span>
+      </button>
+      <button class="nav-item" onclick="switchTab('files')" id="nav-files">
+        <svg viewBox="0 0 24 24" class="nav-icon"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>
+        <span>Files</span>
+      </button>
+      <button class="nav-item" onclick="switchTab('projects')" id="nav-projects">
+        <svg viewBox="0 0 24 24" class="nav-icon"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+        <span>Project</span>
+      </button>
+      <button class="nav-item" onclick="switchTab('pm2')" id="nav-pm2">
+        <svg viewBox="0 0 24 24" class="nav-icon"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+        <span>PM2</span>
+      </button>
+      <button class="nav-item" onclick="switchTab('docker')" id="nav-docker">
+        <svg viewBox="0 0 24 24" class="nav-icon"><rect x="2" y="2" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><rect x="16" y="2" width="6" height="6" rx="1"/><rect x="9" y="9" width="6" height="6" rx="1"/><rect x="16" y="9" width="6" height="6" rx="1"/><path d="M2 16c1.5 0 3 .5 4 2 1-1.5 2.5-2 4-2s3 .5 4 2c1-1.5 2.5-2 4-2s3 .5 4 2"/></svg>
+        <span>Docker</span>
+      </button>
+      <button class="nav-item" onclick="switchTab('terminal')" id="nav-terminal">
+        <svg viewBox="0 0 24 24" class="nav-icon"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        <span>Terminal</span>
+      </button>
+      <button class="nav-item" onclick="switchTab('settings')" id="nav-settings">
+        <svg viewBox="0 0 24 24" class="nav-icon"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
+        <span>Settings</span>
+      </button>
+    </nav>
+
+    <!-- Modal Sheets -->
+    <div class="modal-overlay" id="modalOverlay" onclick="closeModal()">
+      <div class="modal-sheet" onclick="event.stopPropagation()">
+        <div class="modal-header">
+          <h3 id="modalTitle">Modal Title</h3>
+          <button class="close-btn" onclick="closeModal()">&times;</button>
+        </div>
+        <div class="modal-body" id="modalBody"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/app.js"></script>
+</body>
+</html>
