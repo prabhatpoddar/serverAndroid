@@ -57,7 +57,7 @@ body {
 .login-screen-overlay {
   position: fixed;
   inset: 0;
-  background: radial-gradient(circle at top center, rgba(15, 23, 42, 0.95), #090d16);
+  background: radial-gradient(circle at top center, rgba(15, 23, 42, 0.96), #070a12);
   backdrop-filter: blur(24px);
   -webkit-backdrop-filter: blur(24px);
   z-index: 1000;
@@ -69,57 +69,115 @@ body {
 }
 
 .login-modal-panel {
-  background: rgba(30, 41, 59, 0.85);
-  backdrop-filter: blur(20px);
-  border: 1px solid var(--border-color);
+  background: rgba(24, 32, 47, 0.92);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: var(--radius-lg);
   width: 100%;
-  max-width: 860px;
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
+  max-width: 890px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7), 0 0 1px 1px rgba(255, 255, 255, 0.08);
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  max-height: 94vh;
 }
 
 .login-header {
-  padding: 18px 20px;
-  background: rgba(15, 23, 42, 0.6);
+  padding: 14px 20px;
+  background: rgba(15, 23, 42, 0.7);
   border-bottom: 1px solid var(--border-color);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.login-header-left {
   display: flex;
   align-items: center;
   gap: 12px;
 }
 
 .ops-logo-badge {
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   background: var(--accent-cyan);
   border-radius: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
   color: #090d16;
-  box-shadow: 0 4px 14px rgba(6, 182, 212, 0.4);
+  box-shadow: 0 4px 14px rgba(6, 182, 212, 0.35);
+  flex-shrink: 0;
 }
 
 .ops-title {
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 700;
   color: white;
-  letter-spacing: -0.5px;
+  letter-spacing: -0.3px;
+  line-height: 1.2;
 }
 
 .ops-subtitle {
   font-size: 11px;
   color: var(--text-secondary);
+  line-height: 1.2;
 }
 
-/* Mobile Login Segmented Control */
+.login-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn-header-action {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.btn-header-action:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: white;
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.login-close-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 22px;
+  line-height: 1;
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.login-close-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: white;
+}
+
+/* Mobile Segmented Control */
 .login-segmented-control {
   display: flex;
   background: rgba(15, 23, 42, 0.8);
   padding: 4px;
-  margin: 12px 16px 0;
+  margin: 10px 14px 0;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-color);
 }
@@ -137,21 +195,25 @@ body {
   padding: 8px;
   border-radius: 6px;
   cursor: pointer;
+  transition: all 0.15s ease;
 }
 .login-seg-btn.active {
   background: var(--accent-primary);
   color: white;
+  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.35);
 }
 
 /* Login Body Layout */
 .login-body-layout {
   display: flex;
-  min-height: 480px;
+  flex: 1;
+  min-height: 520px;
+  overflow: hidden;
 }
 
 @media (max-width: 679px) {
-  .login-body-layout { flex-direction: column; }
-  .saved-servers-column { width: 100% !important; border-right: none !important; }
+  .login-body-layout { flex-direction: column; min-height: auto; }
+  .saved-servers-column { width: 100% !important; border-right: none !important; max-height: 500px; }
   .ssh-form-column { width: 100% !important; display: none; }
   .login-body-layout.show-form .saved-servers-column { display: none; }
   .login-body-layout.show-form .ssh-form-column { display: block !important; }
@@ -161,21 +223,38 @@ body {
 .saved-servers-column {
   width: 320px;
   border-right: 1px solid var(--border-color);
-  background: rgba(15, 23, 42, 0.4);
+  background: rgba(15, 23, 42, 0.45);
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
 }
 
 .column-header {
-  padding: 14px 16px;
-  font-size: 12px;
+  padding: 12px 14px;
+  font-size: 11px;
   font-weight: 700;
   color: var(--text-secondary);
   text-transform: uppercase;
+  letter-spacing: 0.5px;
   display: flex;
   justify-content: space-between;
   align-items: center;
   border-bottom: 1px solid var(--border-color);
+}
+
+.saved-header-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.saved-count-pill {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 10px;
 }
 
 .btn-text-cyan {
@@ -185,56 +264,607 @@ body {
   font-weight: 700;
   font-size: 12px;
   cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 4px;
+  transition: all 0.15s ease;
 }
+.btn-text-cyan:hover {
+  background: rgba(6, 182, 212, 0.1);
+}
+
+.saved-search-box {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-color);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(10, 16, 28, 0.4);
+}
+.saved-search-box svg { color: var(--text-muted); flex-shrink: 0; }
+.saved-search-box input {
+  background: transparent;
+  border: none;
+  outline: none;
+  color: white;
+  font-size: 12px;
+  width: 100%;
+}
+.saved-search-box input::placeholder { color: var(--text-muted); }
 
 .saved-servers-list {
   flex: 1;
-  padding: 12px;
+  padding: 10px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
+/* Saved Server Card Item */
 .saved-server-item {
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(255, 255, 255, 0.025);
   border: 1px solid var(--border-color);
-  border-radius: var(--radius-sm);
+  border-radius: 8px;
   padding: 10px 12px;
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: all 0.18s ease;
+  position: relative;
 }
-.saved-server-item:active, .saved-server-item.active {
-  background: rgba(99, 102, 241, 0.15);
+.saved-server-item:hover {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.15);
+}
+.saved-server-item.active {
+  background: rgba(99, 102, 241, 0.12);
   border-color: var(--accent-primary);
 }
 
-.item-server-name { font-weight: 700; font-size: 13px; color: white; }
-.item-server-host { font-size: 11px; color: var(--text-muted); font-family: var(--font-code); }
+.saved-server-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.saved-server-icon-badge {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.saved-server-icon-badge svg { width: 14px; height: 14px; }
+
+.saved-server-details {
+  min-width: 0;
+  flex: 1;
+}
+
+.saved-server-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.item-server-name {
+  font-weight: 700;
+  font-size: 13px;
+  color: white;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.server-badge-env {
+  font-family: var(--font-code);
+  font-size: 9px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 3px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  flex-shrink: 0;
+}
+
+.item-server-host {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-family: var(--font-code);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.saved-server-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.btn-quick-connect {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.15s ease, opacity 0.15s ease;
+}
+.btn-quick-connect:hover {
+  transform: scale(1.15);
+}
+.btn-quick-connect svg {
+  width: 18px;
+  height: 18px;
+}
+
+.btn-delete-server {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  opacity: 0.6;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+.saved-server-item:hover .btn-delete-server {
+  opacity: 1;
+}
+.btn-delete-server:hover {
+  color: var(--accent-danger);
+}
+
+/* Empty Saved Servers State */
+.saved-empty-state {
+  text-align: center;
+  padding: 36px 16px;
+  color: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.saved-empty-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+.saved-empty-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+.saved-empty-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
 
 /* SSH Form Right Column */
 .ssh-form-column {
   flex: 1;
-  padding: 20px;
+  padding: 20px 24px;
   overflow-y: auto;
 }
 
-.form-column-header h3 { font-size: 16px; font-weight: 700; color: white; }
-.mono-sub { font-family: var(--font-code); font-size: 11px; color: var(--text-muted); margin-bottom: 14px; }
+.form-column-header {
+  margin-bottom: 16px;
+}
 
-.sudo-toggle-card {
-  background: rgba(15, 23, 42, 0.6);
+.form-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.form-title-row h3 {
+  font-size: 16px;
+  font-weight: 700;
+  color: white;
+  margin: 0;
+}
+.connect-sub-badge {
+  font-size: 10px;
+  font-family: var(--font-code);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-muted);
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+/* Dynamic SSH Command Preview Card */
+.ssh-command-preview-card {
+  background: rgba(10, 15, 26, 0.7);
   border: 1px solid var(--border-color);
-  padding: 12px;
+  border-radius: 6px;
+  padding: 6px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ssh-command-preview-inner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.cmd-prompt {
+  color: var(--accent-cyan);
+  font-family: var(--font-code);
+  font-size: 11px;
+  font-weight: 700;
+  user-select: none;
+}
+.cmd-text {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--font-code);
+}
+.btn-copy-preview {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+.btn-copy-preview:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: white;
+}
+.copy-status-text {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--accent-success);
+}
+
+/* Environment / Tab Color Swatches */
+.form-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.selected-color-indicator {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.color-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.color-name-text {
+  font-size: 11px;
+  font-weight: 600;
+  font-family: var(--font-code);
+  color: var(--text-secondary);
+}
+
+.server-color-swatches {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(10, 15, 26, 0.6);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 8px 12px;
+  overflow-x: auto;
+}
+.swatch-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  padding: 0;
+  position: relative;
+  transition: transform 0.15s ease;
+  flex-shrink: 0;
+}
+.swatch-btn:hover {
+  transform: scale(1.18);
+}
+.swatch-btn.active {
+  border-color: white;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.4);
+}
+.swatch-inner-circle {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  display: block;
+}
+.swatch-btn.active::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: white;
+}
+
+/* Authentication Segmented Switch (Matching macOS ConnectView) */
+.auth-segmented-control {
+  display: flex;
+  gap: 4px;
+  background: rgba(10, 15, 26, 0.8);
+  border: 1px solid var(--border-color);
+  padding: 3px;
+  border-radius: 6px;
+}
+.auth-seg-btn {
+  flex: 1;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 6px 10px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.auth-seg-btn:hover {
+  color: white;
+}
+.auth-seg-btn.active {
+  background: rgba(30, 41, 59, 0.95);
+  color: white;
+  border-color: rgba(6, 182, 212, 0.5);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+}
+
+/* Input with action (Eye toggle, etc.) */
+.input-with-action {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.input-with-action .form-input {
+  padding-right: 38px;
+}
+.btn-toggle-eye {
+  position: absolute;
+  right: 8px;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+}
+.btn-toggle-eye:hover {
+  color: white;
+}
+
+/* PEM Key Section Elements */
+.badge-chmod {
+  font-size: 9.5px;
+  font-family: var(--font-code);
+  font-weight: 700;
+  color: var(--accent-success);
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.key-dropzone {
+  border: 1px dashed rgba(255, 255, 255, 0.18);
+  border-radius: 6px;
+  padding: 8px 12px;
+  background: rgba(10, 15, 26, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.key-dropzone-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.key-dropzone-info svg {
+  color: var(--accent-cyan);
+  flex-shrink: 0;
+}
+.key-file-name {
+  font-size: 11px;
+  font-family: var(--font-code);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.key-dropzone-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.btn-xs {
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: 4px;
+}
+.btn-xs-clear {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.btn-xs-clear:hover {
+  color: var(--accent-danger);
+}
+.key-textarea-wrap {
+  margin-top: 8px;
+}
+
+/* Sudo Toggle Card */
+.sudo-toggle-card {
+  background: rgba(10, 15, 26, 0.6);
+  border: 1px solid var(--border-color);
+  padding: 12px 14px;
   border-radius: var(--radius-sm);
-  margin: 14px 0;
+  margin: 12px 0;
 }
 .sudo-row { display: flex; justify-content: space-between; align-items: center; }
 .sudo-title { font-size: 12px; font-weight: 700; color: white; display: block; }
-.sudo-sub { font-size: 10px; color: var(--text-muted); display: block; }
+.sudo-sub { font-size: 10.5px; color: var(--text-muted); display: block; margin-top: 1px; }
+
+/* Custom Checkbox */
+.form-check-row {
+  margin: 10px 0 16px;
+}
+.custom-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+.custom-checkbox-label input[type="checkbox"] {
+  accent-color: var(--accent-primary);
+  width: 15px;
+  height: 15px;
+}
+
+/* Error Banner with COPY ERROR Button */
+.error-banner {
+  background: rgba(153, 27, 27, 0.25);
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  box-shadow: 0 4px 14px rgba(239, 68, 68, 0.15);
+  animation: fadeIn 0.2s ease-out;
+}
+.error-banner-content {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.error-banner-icon {
+  color: var(--accent-danger);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.error-banner-text {
+  font-size: 11px;
+  color: #fca5a5;
+  line-height: 1.4;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+.error-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.btn-copy-error {
+  background: rgba(239, 68, 68, 0.2);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  color: #fecaca;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.btn-copy-error:hover {
+  background: rgba(239, 68, 68, 0.35);
+  border-color: rgba(239, 68, 68, 0.6);
+  color: white;
+}
+.btn-close-error {
+  background: transparent;
+  border: none;
+  color: rgba(254, 202, 202, 0.6);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+.btn-close-error:hover {
+  color: white;
+}
+
+#btnConnectSubmit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+#btnConnectSubmit svg {
+  flex-shrink: 0;
+}
 
 /* Top Header */
 .app-header {

@@ -69,11 +69,12 @@ public class MainActivity extends AppCompatActivity {
 
                 JSch jsch = new JSch();
                 if ("key".equalsIgnoreCase(authType) && privateKey != null && !privateKey.trim().isEmpty()) {
-                    jsch.addIdentity("id_rsa_mobile", privateKey.getBytes(StandardCharsets.UTF_8), null, null);
+                    byte[] passphraseBytes = (password != null && !password.isEmpty()) ? password.getBytes(StandardCharsets.UTF_8) : null;
+                    jsch.addIdentity("id_rsa_mobile", privateKey.getBytes(StandardCharsets.UTF_8), null, passphraseBytes);
                 }
 
                 Session newSession = jsch.getSession(user, host, port > 0 ? port : 22);
-                if (password != null && !password.isEmpty()) {
+                if (!"key".equalsIgnoreCase(authType) && password != null && !password.isEmpty()) {
                     newSession.setPassword(password);
                 }
 
@@ -117,6 +118,8 @@ public class MainActivity extends AppCompatActivity {
                 ByteArrayOutputStream stdoutBuffer = new ByteArrayOutputStream();
                 ByteArrayOutputStream stderrBuffer = new ByteArrayOutputStream();
 
+                long startTime = System.currentTimeMillis();
+                long timeoutMs = 15000;
                 byte[] tmp = new byte[1024];
                 while (true) {
                     while (stdoutStream.available() > 0) {
@@ -133,10 +136,14 @@ public class MainActivity extends AppCompatActivity {
                         if (stdoutStream.available() > 0 || stderrStream.available() > 0) continue;
                         break;
                     }
+                    if (System.currentTimeMillis() - startTime > timeoutMs) {
+                        stderrBuffer.write("\n[Command timed out after 15s]".getBytes(StandardCharsets.UTF_8));
+                        break;
+                    }
                     try { Thread.sleep(50); } catch (Exception ignored) {}
                 }
 
-                int exitCode = channel.getExitStatus();
+                int exitCode = channel.isClosed() ? channel.getExitStatus() : 124;
                 channel.disconnect();
 
                 res.put("success", true);

@@ -42,9 +42,28 @@ let appState = {
 // Default Preset Servers (Empty - no dummy credentials)
 const defaultSavedServers = [];
 
+// Environment / Tab Colors (Matching macOS ServerColor.swift)
+const SERVER_COLORS = {
+  slate:   { id: 'slate',   label: 'Slate (Default)',  short: 'Default',  tag: '',     hex: '#64748b' },
+  red:     { id: 'red',     label: 'Red (Prod)',       short: 'Prod',     tag: 'PROD', hex: '#ef4444' },
+  orange:  { id: 'orange',  label: 'Orange (Staging)', short: 'Staging',  tag: 'STAGE',hex: '#f97316' },
+  amber:   { id: 'amber',   label: 'Amber (QA / UAT)', short: 'QA',       tag: 'QA',   hex: '#f59e0b' },
+  emerald: { id: 'emerald', label: 'Emerald (Dev)',    short: 'Dev',      tag: 'DEV',  hex: '#10b981' },
+  cyan:    { id: 'cyan',    label: 'Cyan (RnD)',       short: 'RnD',      tag: 'RND',  hex: '#06b6d4' },
+  blue:    { id: 'blue',    label: 'Blue (Internal)',  short: 'Internal', tag: 'INT',  hex: '#3b82f6' },
+  indigo:  { id: 'indigo',  label: 'Indigo (Database)',short: 'Database', tag: 'DB',   hex: '#6366f1' },
+  purple:  { id: 'purple',  label: 'Purple (Compute)', short: 'Compute',  tag: 'AI',   hex: '#8b5cf6' },
+  rose:    { id: 'rose',    label: 'Rose (Ops)',       short: 'Ops',      tag: 'OPS',  hex: '#f43f5e' }
+};
+
+function getColorObj(key) {
+  return SERVER_COLORS[key] || SERVER_COLORS.slate;
+}
+
 // Initialize App
 document.addEventListener('DOMContentLoaded', () => {
   loadSavedServers();
+  renderColorSwatches();
   renderSavedServersList();
   
   if (appState.savedServers.length > 0) {
@@ -52,6 +71,7 @@ document.addEventListener('DOMContentLoaded', () => {
   } else {
     prepareNewServerForm();
   }
+  updateSSHCommandPreview();
 });
 
 // Load / Save Persistent Storage
@@ -78,51 +98,281 @@ function saveServersToStorage() {
 
 // Login Screen UI Controllers
 function openLoginScreen() {
-  document.getElementById('loginScreen').style.display = 'flex';
+  const modal = document.getElementById('loginScreen');
+  if (modal) modal.style.display = 'flex';
+  renderColorSwatches();
   renderSavedServersList();
+  updateSSHCommandPreview();
+  hideLoginError();
+  
+  // Only show close button if there is an active connection
+  const closeBtn = document.getElementById('btnCloseLogin');
+  if (closeBtn) {
+    closeBtn.style.display = appState.isConnected ? 'flex' : 'none';
+  }
 }
 
 function closeLoginScreen() {
-  document.getElementById('loginScreen').style.display = 'none';
+  const modal = document.getElementById('loginScreen');
+  if (modal) modal.style.display = 'none';
 }
 
 function switchLoginSegment(seg) {
   const layout = document.querySelector('.login-body-layout');
-  document.getElementById('segSavedLogins').classList.toggle('active', seg === 'saved');
-  document.getElementById('segNewConnect').classList.toggle('active', seg === 'form');
+  const btnSaved = document.getElementById('segSavedLogins');
+  const btnForm = document.getElementById('segNewConnect');
+  if (btnSaved) btnSaved.classList.toggle('active', seg === 'saved');
+  if (btnForm) btnForm.classList.toggle('active', seg === 'form');
   
-  if (seg === 'form') {
-    layout.classList.add('show-form');
-  } else {
-    layout.classList.remove('show-form');
+  if (layout) {
+    if (seg === 'form') {
+      layout.classList.add('show-form');
+    } else {
+      layout.classList.remove('show-form');
+    }
   }
 }
 
-function renderSavedServersList() {
-  const container = document.getElementById('savedServersContainer');
+// Color Swatch Selection
+function renderColorSwatches() {
+  const container = document.getElementById('colorSwatchesContainer');
+  if (!container) return;
+  const current = (document.getElementById('opsServerColor')?.value || 'slate').toLowerCase();
   let html = '';
+  Object.keys(SERVER_COLORS).forEach(k => {
+    const sc = SERVER_COLORS[k];
+    const isAct = (k === current);
+    html += `
+      <button type="button" class="swatch-btn ${isAct ? 'active' : ''}" data-color="${k}" onclick="selectServerColor('${k}')" title="${sc.label}">
+        <span class="swatch-inner-circle" style="background: ${sc.hex};"></span>
+      </button>
+    `;
+  });
+  container.innerHTML = html;
+}
+
+function selectServerColor(colorKey) {
+  const sc = getColorObj(colorKey);
+  const input = document.getElementById('opsServerColor');
+  if (input) input.value = sc.id;
   
-  if (!appState.savedServers || appState.savedServers.length === 0) {
+  const dot = document.getElementById('activeColorDot');
+  if (dot) dot.style.background = sc.hex;
+  const nameEl = document.getElementById('activeColorName');
+  if (nameEl) nameEl.innerText = sc.label;
+
+  const buttons = document.querySelectorAll('.server-color-swatches .swatch-btn');
+  buttons.forEach(b => {
+    b.classList.toggle('active', b.getAttribute('data-color') === sc.id);
+  });
+}
+
+// Authentication Method Toggle
+function setOpsAuthMethod(type) {
+  const input = document.getElementById('opsAuthType');
+  if (input) input.value = type;
+  
+  const btnPass = document.getElementById('authBtnPassword');
+  const btnKey = document.getElementById('authBtnKey');
+  if (btnPass) btnPass.classList.toggle('active', type === 'password');
+  if (btnKey) btnKey.classList.toggle('active', type === 'key');
+
+  const passGroup = document.getElementById('opsPasswordGroup');
+  const keyGroup = document.getElementById('opsKeyGroup');
+  if (passGroup) passGroup.style.display = (type === 'password') ? 'block' : 'none';
+  if (keyGroup) keyGroup.style.display = (type === 'key') ? 'block' : 'none';
+
+  updateSSHCommandPreview();
+}
+
+function toggleOpsAuthFields() {
+  const type = document.getElementById('opsAuthType')?.value || 'password';
+  setOpsAuthMethod(type);
+}
+
+function toggleSudoPasswordInput() {
+  const isSudo = document.getElementById('opsSudoToggle')?.checked;
+  const passGroup = document.getElementById('opsSudoPassGroup');
+  if (passGroup) passGroup.style.display = isSudo ? 'block' : 'none';
+}
+
+function togglePasswordVisibility(inputId, btn) {
+  const input = document.getElementById(inputId);
+  if (!input) return;
+  if (input.type === 'password') {
+    input.type = 'text';
+    btn.innerHTML = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>`;
+  } else {
+    input.type = 'password';
+    btn.innerHTML = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>`;
+  }
+}
+
+// PEM Key File Handlers
+function handlePemFileSelect(event) {
+  const file = event.target.files && event.target.files[0];
+  if (!file) return;
+  window._selectedPemFileName = file.name;
+  updatePemFileStatus(file.name);
+
+  const reader = new FileReader();
+  reader.onload = function(e) {
+    const content = e.target.result;
+    const keyTextEl = document.getElementById('opsKeyText');
+    if (keyTextEl) keyTextEl.value = content;
+    updateSSHCommandPreview();
+    showToast(`Loaded key: ${file.name}`);
+  };
+  reader.onerror = function() {
+    showLoginError(`Failed to read key file: ${file.name}`);
+  };
+  reader.readAsText(file);
+}
+
+function handlePemTextInput(val) {
+  if (val.trim()) {
+    if (!window._selectedPemFileName) {
+      updatePemFileStatus('Custom PEM Key');
+    }
+  } else {
+    clearPemKey();
+  }
+  updateSSHCommandPreview();
+}
+
+function clearPemKey() {
+  window._selectedPemFileName = null;
+  const fileInput = document.getElementById('pemFileInput');
+  if (fileInput) fileInput.value = '';
+  const keyTextEl = document.getElementById('opsKeyText');
+  if (keyTextEl) keyTextEl.value = '';
+  updatePemFileStatus('');
+  updateSSHCommandPreview();
+}
+
+function updatePemFileStatus(fileName) {
+  const nameEl = document.getElementById('pemKeyFileName');
+  const clearBtn = document.getElementById('btnClearKey');
+  if (fileName) {
+    if (nameEl) nameEl.innerText = fileName;
+    if (clearBtn) clearBtn.style.display = 'inline-block';
+  } else {
+    if (nameEl) nameEl.innerText = 'Select or drop a .pem private key file…';
+    if (clearBtn) clearBtn.style.display = 'none';
+  }
+}
+
+// Live SSH Command Preview
+function updateSSHCommandPreview() {
+  const host = (document.getElementById('opsHost')?.value || '').trim() || 'host';
+  const port = (document.getElementById('opsPort')?.value || '').trim() || '22';
+  const user = (document.getElementById('opsUser')?.value || '').trim() || 'user';
+  const auth = document.getElementById('opsAuthType')?.value || 'password';
+  const previewEl = document.getElementById('sshCmdPreview');
+  if (!previewEl) return;
+
+  if (auth === 'key') {
+    const keyFileName = window._selectedPemFileName || 'key.pem';
+    previewEl.innerText = `ssh -i ${keyFileName} -p ${port} ${user}@${host}`;
+  } else {
+    previewEl.innerText = `ssh -p ${port} ${user}@${host}`;
+  }
+}
+
+function copySSHCommandPreview() {
+  const previewEl = document.getElementById('sshCmdPreview');
+  if (!previewEl) return;
+  copyTextToClipboard(previewEl.innerText, (ok) => {
+    const status = document.getElementById('copyPreviewStatus');
+    if (status) {
+      status.innerText = ok ? '✓ Copied' : 'Failed';
+      setTimeout(() => { status.innerText = ''; }, 2000);
+    }
+  });
+}
+
+// Saved Servers Rendering & Management
+function filterSavedServers(query) {
+  renderSavedServersList(query);
+}
+
+function renderSavedServersList(filter = '') {
+  const container = document.getElementById('savedServersContainer');
+  const countEl = document.getElementById('savedServersCount');
+  if (countEl) countEl.innerText = (appState.savedServers || []).length;
+  if (!container) return;
+  
+  let list = appState.savedServers || [];
+  if (filter && filter.trim()) {
+    const q = filter.trim().toLowerCase();
+    list = list.filter(s => 
+      (s.name && s.name.toLowerCase().includes(q)) ||
+      (s.host && s.host.toLowerCase().includes(q)) ||
+      (s.user && s.user.toLowerCase().includes(q))
+    );
+  }
+
+  if (list.length === 0) {
     container.innerHTML = `
-      <div style="text-align:center; padding: 30px 15px; color: var(--text-muted);">
-        <p style="font-size:13px; font-weight:600; color: var(--text-main);">No saved servers yet.</p>
-        <p style="font-size:11px; margin-top:4px;">Enter server credentials on the right to SSH into your server.</p>
+      <div class="saved-empty-state">
+        <div class="saved-empty-icon">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
+            <rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect>
+            <line x1="6" y1="6" x2="6.01" y2="6"></line>
+            <line x1="6" y1="18" x2="6.01" y2="18"></line>
+          </svg>
+        </div>
+        <div class="saved-empty-title">${filter ? 'No matching servers' : 'No saved logins yet'}</div>
+        <div class="saved-empty-desc">${filter ? 'Try a different filter keyword.' : 'Connect once and your server will appear here.'}</div>
       </div>
     `;
     return;
   }
 
-  appState.savedServers.forEach(s => {
+  let html = '';
+  list.forEach(s => {
     const isActive = appState.activeServer && appState.activeServer.id === s.id;
+    const sc = getColorObj(s.color);
+    const accentColor = sc.id !== 'slate' ? sc.hex : 'var(--accent-cyan)';
+    
+    // Auth icon
+    let iconSvg = '';
+    if (s.useSudo) {
+      iconSvg = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-1 6h2v2h-2V7zm0 4h2v6h-2v-6z"/></svg>`;
+    } else if (s.authType === 'key') {
+      iconSvg = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 14c-2.76 0-5-2.24-5-5s2.24-5 5-5c2.42 0 4.44 1.72 4.9 4h6.1v2h2v2h2v2h-2.1v2h-2v-2h-3v-2H11.9c-.46 2.28-2.48 4-4.9 4zm0-8C5.34 6 4 7.34 4 9s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>`;
+    } else {
+      iconSvg = `<svg viewBox="0 0 24 24" fill="currentColor"><rect x="2" y="3" width="20" height="7" rx="1.5"/><rect x="2" y="14" width="20" height="7" rx="1.5"/><circle cx="6" cy="6.5" r="1.5" fill="#090d16"/><circle cx="6" cy="17.5" r="1.5" fill="#090d16"/></svg>`;
+    }
+
+    const envBadgeHtml = sc.tag ? `
+      <span class="server-badge-env" style="background: ${sc.hex}25; color: ${sc.hex}; border: 1px solid ${sc.hex}44;">
+        ${sc.tag}
+      </span>
+    ` : '';
+
     html += `
-      <div class="saved-server-item ${isActive ? 'active' : ''}" onclick="selectSavedServer('${s.id}')">
-        <div>
-          <div class="item-server-name">${escapeHtml(s.name)}</div>
-          <div class="item-server-host">${escapeHtml(s.user)}@${escapeHtml(s.host)}:${s.port || 22}</div>
+      <div class="saved-server-item ${isActive ? 'active' : ''}" style="border-left: 3px solid ${sc.hex};" onclick="selectSavedServer('${s.id}')">
+        <div class="saved-server-main">
+          <div class="saved-server-icon-badge" style="color: ${accentColor};">
+            ${iconSvg}
+          </div>
+          <div class="saved-server-details">
+            <div class="saved-server-title-row">
+              <span class="item-server-name">${escapeHtml(s.name || s.host)}</span>
+              ${envBadgeHtml}
+            </div>
+            <div class="item-server-host">${escapeHtml(s.user)}@${escapeHtml(s.host)}:${s.port || 22}</div>
+          </div>
         </div>
-        <div style="display:flex; gap:4px;" onclick="event.stopPropagation()">
-          <button class="btn btn-sm btn-primary" onclick="connectSavedServer('${s.id}')">Connect</button>
-          <button class="icon-btn-sm" onclick="deleteSavedServer('${s.id}')">🗑️</button>
+        <div class="saved-server-actions" onclick="event.stopPropagation()">
+          <button type="button" class="btn-quick-connect" style="color: ${accentColor};" onclick="connectSavedServer('${s.id}')" title="Connect to server">
+            <svg viewBox="0 0 24 24" fill="currentColor">
+              <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 14.5v-9l6 4.5-6 4.5z"/>
+            </svg>
+          </button>
+          <button type="button" class="btn-delete-server" onclick="deleteSavedServer('${s.id}')" title="Remove server">&times;</button>
         </div>
       </div>
     `;
@@ -143,35 +393,45 @@ function applyServerToForm(s) {
   document.getElementById('opsHost').value = s.host || '';
   document.getElementById('opsPort').value = s.port || 22;
   document.getElementById('opsUser').value = s.user || '';
-  document.getElementById('opsAuthType').value = s.authType || 'password';
+  selectServerColor(s.color || 'slate');
+  setOpsAuthMethod(s.authType || 'password');
   document.getElementById('opsPassword').value = s.password || '';
+  
   const keyEl = document.getElementById('opsKeyText');
   if (keyEl) keyEl.value = s.keyText || '';
+  const passEl = document.getElementById('opsKeyPassphrase');
+  if (passEl) passEl.value = s.keyPassphrase || '';
+  updatePemFileStatus(s.keyFileName || (s.keyText ? 'Custom PEM Key' : ''));
+  window._selectedPemFileName = s.keyFileName || null;
+
   document.getElementById('opsSudoToggle').checked = !!s.useSudo;
   const sudoPassEl = document.getElementById('opsSudoPassword');
   if (sudoPassEl) sudoPassEl.value = s.sudoPassword || '';
   toggleSudoPasswordInput();
-  toggleOpsAuthFields();
+
+  updateSSHCommandPreview();
+  hideLoginError();
 }
 
 function prepareNewServerForm() {
   document.getElementById('opsConnectForm').reset();
   document.getElementById('opsPort').value = 22;
   document.getElementById('opsName').value = '';
-  toggleOpsAuthFields();
+  document.getElementById('opsHost').value = '';
+  document.getElementById('opsUser').value = '';
+  document.getElementById('opsPassword').value = '';
+  if (document.getElementById('opsKeyText')) document.getElementById('opsKeyText').value = '';
+  if (document.getElementById('opsKeyPassphrase')) document.getElementById('opsKeyPassphrase').value = '';
+  if (document.getElementById('opsSudoPassword')) document.getElementById('opsSudoPassword').value = '';
+  document.getElementById('opsSudoToggle').checked = false;
+  
+  selectServerColor('slate');
+  setOpsAuthMethod('password');
+  clearPemKey();
   toggleSudoPasswordInput();
+  updateSSHCommandPreview();
+  hideLoginError();
   if (window.innerWidth < 680) switchLoginSegment('form');
-}
-
-function toggleOpsAuthFields() {
-  const type = document.getElementById('opsAuthType').value;
-  document.getElementById('opsPasswordGroup').style.display = type === 'password' ? 'block' : 'none';
-  document.getElementById('opsKeyGroup').style.display = type === 'key' ? 'block' : 'none';
-}
-
-function toggleSudoPasswordInput() {
-  const isSudo = document.getElementById('opsSudoToggle').checked;
-  document.getElementById('opsSudoPassGroup').style.display = isSudo ? 'block' : 'none';
 }
 
 function deleteSavedServer(id) {
@@ -179,6 +439,143 @@ function deleteSavedServer(id) {
     appState.savedServers = appState.savedServers.filter(s => s.id !== id);
     saveServersToStorage();
     renderSavedServersList();
+    showToast('Server removed');
+  }
+}
+
+// Export & Import Servers JSON
+function exportServersToJson() {
+  if (!appState.savedServers || appState.savedServers.length === 0) {
+    showToast('No saved servers to export');
+    return;
+  }
+  const clean = appState.savedServers.map(s => ({
+    name: s.name,
+    host: s.host,
+    port: s.port,
+    username: s.user,
+    authMethod: s.authType === 'key' ? 'pemKey' : 'password',
+    color: s.color || 'slate',
+    useSudo: !!s.useSudo,
+    keyText: s.keyText || '',
+    keyFileName: s.keyFileName || ''
+  }));
+  const jsonStr = JSON.stringify(clean, null, 2);
+  const blob = new Blob([jsonStr], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `opsdeck-servers-${Date.now()}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+  showToast(`Exported ${clean.length} servers`);
+}
+
+function triggerImportServers() {
+  const input = document.getElementById('importServersJsonInput');
+  if (input) input.click();
+}
+
+function handleImportServersJson(event) {
+  const file = event.target.files && event.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = function(e) {
+    try {
+      const data = JSON.parse(e.target.result);
+      if (Array.isArray(data)) {
+        let importedCount = 0;
+        data.forEach(item => {
+          const host = item.host;
+          const user = item.username || item.user;
+          if (!host || !user) return;
+          const authType = (item.authMethod === 'pemKey' || item.authType === 'key') ? 'key' : 'password';
+          const existingIdx = appState.savedServers.findIndex(s => s.host === host && s.user === user);
+          const serverObj = {
+            id: 'srv-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4),
+            name: item.name || host,
+            host: host,
+            port: item.port || 22,
+            user: user,
+            color: item.color || 'slate',
+            authType: authType,
+            password: item.password || '',
+            keyText: item.keyText || '',
+            keyFileName: item.keyFileName || '',
+            useSudo: !!item.useSudo,
+            sudoPassword: item.sudoPassword || ''
+          };
+          if (existingIdx >= 0) {
+            appState.savedServers[existingIdx] = serverObj;
+          } else {
+            appState.savedServers.push(serverObj);
+          }
+          importedCount++;
+        });
+        saveServersToStorage();
+        renderSavedServersList();
+        showToast(`Imported ${importedCount} servers`);
+      } else {
+        showLoginError('Invalid JSON format: expected array of servers');
+      }
+    } catch (err) {
+      showLoginError('Failed to parse JSON file: ' + err.message);
+    }
+  };
+  reader.readAsText(file);
+}
+
+// Error Banner UI & Copy Error Action
+function showLoginError(msg) {
+  const banner = document.getElementById('loginErrorBanner');
+  const textEl = document.getElementById('loginErrorText');
+  if (!banner || !textEl) return;
+  textEl.innerText = msg;
+  banner.style.display = 'flex';
+  banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function hideLoginError() {
+  const banner = document.getElementById('loginErrorBanner');
+  if (banner) banner.style.display = 'none';
+}
+
+function copyLoginError() {
+  const textEl = document.getElementById('loginErrorText');
+  const btnText = document.getElementById('btnCopyLoginErrorText');
+  if (!textEl) return;
+  const err = textEl.innerText;
+  copyTextToClipboard(err, (ok) => {
+    if (btnText) {
+      const orig = btnText.innerText;
+      btnText.innerText = ok ? '✓ Copied!' : 'Failed';
+      setTimeout(() => { btnText.innerText = orig; }, 2000);
+    }
+  });
+}
+
+function copyTextToClipboard(text, cb) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(() => cb && cb(true)).catch(() => fallbackCopy(text, cb));
+  } else {
+    fallbackCopy(text, cb);
+  }
+}
+
+function fallbackCopy(text, cb) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    if (cb) cb(ok);
+  } catch (e) {
+    if (cb) cb(false);
   }
 }
 
@@ -215,51 +612,87 @@ function connectSavedServer(id) {
 
 function handleOpsConnectSubmit(e) {
   e.preventDefault();
+  hideLoginError();
+
   const name = document.getElementById('opsName').value.trim();
   const host = document.getElementById('opsHost').value.trim();
   const port = parseInt(document.getElementById('opsPort').value) || 22;
   const user = document.getElementById('opsUser').value.trim();
-  const authType = document.getElementById('opsAuthType').value;
+  const color = document.getElementById('opsServerColor')?.value || 'slate';
+  const authType = document.getElementById('opsAuthType')?.value || 'password';
   const password = document.getElementById('opsPassword').value;
   const keyEl = document.getElementById('opsKeyText');
   const keyText = keyEl ? keyEl.value : '';
+  const keyPassphrase = document.getElementById('opsKeyPassphrase')?.value || '';
+  const keyFileName = window._selectedPemFileName || (keyText ? 'key.pem' : '');
   const useSudo = document.getElementById('opsSudoToggle').checked;
   const sudoPassword = document.getElementById('opsSudoPassword').value;
+  const remember = document.getElementById('opsRememberServer')?.checked ?? true;
 
   if (!host || !user) {
-    alert('Host and Username are required');
+    showLoginError('Host and Username are required');
     return;
   }
 
-  let existing = appState.savedServers.find(s => s.host === host && s.user === user);
-  if (!existing) {
-    existing = { id: 'srv-' + Date.now(), name: name || host, host, port, user, authType, password, keyText, useSudo, sudoPassword };
-    appState.savedServers.unshift(existing);
-  } else {
-    existing.name = name || host;
-    existing.port = port;
-    existing.authType = authType;
-    existing.password = password;
-    existing.keyText = keyText;
-    existing.useSudo = useSudo;
-    existing.sudoPassword = sudoPassword;
+  let profile = {
+    id: 'srv-' + Date.now(),
+    name: name || host,
+    host,
+    port,
+    user,
+    color,
+    authType,
+    password,
+    keyText,
+    keyPassphrase,
+    keyFileName,
+    useSudo,
+    sudoPassword
+  };
+
+  if (remember) {
+    let existing = appState.savedServers.find(s => s.host === host && s.user === user);
+    if (!existing) {
+      appState.savedServers.unshift(profile);
+    } else {
+      existing.name = profile.name;
+      existing.port = port;
+      existing.color = color;
+      existing.authType = authType;
+      existing.password = password;
+      existing.keyText = keyText;
+      existing.keyPassphrase = keyPassphrase;
+      existing.keyFileName = keyFileName;
+      existing.useSudo = useSudo;
+      existing.sudoPassword = sudoPassword;
+      profile = existing;
+    }
+    saveServersToStorage();
+    renderSavedServersList();
   }
-  
-  saveServersToStorage();
-  executeConnection(existing);
+
+  executeConnection(profile);
 }
 
 function executeConnection(serverProfile) {
   const spinner = document.getElementById('btnConnectSpinner');
   const btnText = document.getElementById('btnConnectText');
-  
-  spinner.style.display = 'inline-block';
-  btnText.innerText = 'Connecting SSH...';
+  const lockIcon = document.getElementById('btnConnectLockIcon');
+  const submitBtn = document.getElementById('btnConnectSubmit');
+
+  if (spinner) spinner.style.display = 'inline-block';
+  if (lockIcon) lockIcon.style.display = 'none';
+  if (btnText) btnText.innerText = 'Connecting SSH...';
+  if (submitBtn) submitBtn.disabled = true;
   window._connecting = true;
+  hideLoginError();
 
   setTimeout(async () => {
     let connectOk = false;
     let errorMsg = '';
+
+    // If auth is key, pass keyPassphrase as password parameter
+    const effectivePass = (serverProfile.authType === 'key') ? (serverProfile.keyPassphrase || '') : (serverProfile.password || '');
 
     if (window.AndroidSSH) {
       try {
@@ -268,7 +701,7 @@ function executeConnection(serverProfile) {
           serverProfile.port || 22,
           serverProfile.user,
           serverProfile.authType || 'password',
-          serverProfile.password || '',
+          effectivePass,
           serverProfile.keyText || ''
         );
         const res = JSON.parse(raw);
@@ -284,12 +717,14 @@ function executeConnection(serverProfile) {
       errorMsg = 'Native Android SSH Bridge is only available inside the Android APK.';
     }
 
-    spinner.style.display = 'none';
-    btnText.innerText = 'Connect to Server';
+    if (spinner) spinner.style.display = 'none';
+    if (lockIcon) lockIcon.style.display = 'inline-block';
+    if (btnText) btnText.innerText = 'Connect to Server';
+    if (submitBtn) submitBtn.disabled = false;
     window._connecting = false;
 
     if (!connectOk) {
-      alert(`SSH Connection Failed:\n${errorMsg}`);
+      showLoginError(`SSH Connection Failed:\n${errorMsg}`);
       return;
     }
 
@@ -297,13 +732,30 @@ function executeConnection(serverProfile) {
     appState.activeServer = serverProfile;
 
     // Update Header & UI
-    document.getElementById('headerServerName').innerText = serverProfile.name || serverProfile.host;
-    document.getElementById('termConnectedServer').innerText = `${serverProfile.name} (${serverProfile.host})`;
-    document.getElementById('connStatus').innerText = 'CONNECTED';
-    document.getElementById('connStatus').style.color = 'var(--accent-success)';
+    const sc = getColorObj(serverProfile.color);
+    const hostEl = document.getElementById('headerServerName');
+    if (hostEl) hostEl.innerText = serverProfile.name || serverProfile.host;
+    const termEl = document.getElementById('termConnectedServer');
+    if (termEl) termEl.innerText = `${serverProfile.name || serverProfile.host} (${serverProfile.host})`;
+    
+    const statusEl = document.getElementById('connStatus');
+    if (statusEl) {
+      statusEl.innerText = 'CONNECTED';
+      statusEl.style.color = 'var(--accent-success)';
+    }
+
+    const pill = document.getElementById('activeServerPill');
+    if (pill) {
+      pill.style.borderColor = sc.id !== 'slate' ? `${sc.hex}77` : 'var(--border-color)';
+      const dot = pill.querySelector('.pulse-dot');
+      if (dot && sc.id !== 'slate') {
+        dot.style.backgroundColor = sc.hex;
+        dot.style.boxShadow = `0 0 8px ${sc.hex}`;
+      }
+    }
 
     closeLoginScreen();
-    showToast(`Connected to ${serverProfile.name} (${serverProfile.host})`);
+    showToast(`Connected to ${serverProfile.name || serverProfile.host}`);
 
     // Fetch Live Server Telemetries
     await loadRealServerData();
@@ -1101,20 +1553,46 @@ function closeModal() {
   document.getElementById('modalOverlay').classList.remove('active');
 }
 
-function showToast(msg) {
+function showToast(msg, isError = false) {
   const existing = document.querySelector('.toast-banner');
   if (existing) existing.remove();
 
+  const isErr = isError || /error|fail|failed|failure|fatal|denied/i.test(msg);
+
   const toast = document.createElement('div');
   toast.className = 'toast-banner';
-  toast.innerText = msg;
   toast.style.cssText = `
     position: fixed; top: 70px; left: 50%; transform: translateX(-50%);
-    background: rgba(6, 182, 212, 0.95); color: #090d16;
-    padding: 8px 16px; border-radius: 20px; font-size: 12px; font-weight: 800;
+    background: ${isErr ? 'rgba(220, 38, 38, 0.95)' : 'rgba(6, 182, 212, 0.95)'};
+    color: #ffffff;
+    padding: 8px 14px; border-radius: 20px; font-size: 12px; font-weight: 700;
     z-index: 2000; box-shadow: 0 4px 14px rgba(0,0,0,0.5);
-    animation: fadeInOut 2.5s forwards;
+    display: inline-flex; align-items: center; gap: 8px;
+    animation: fadeInOut ${isErr ? '6s' : '2.5s'} forwards;
   `;
+
+  const textSpan = document.createElement('span');
+  textSpan.innerText = msg;
+  toast.appendChild(textSpan);
+
+  if (isErr) {
+    const copyBtn = document.createElement('button');
+    copyBtn.innerText = 'Copy';
+    copyBtn.style.cssText = `
+      background: rgba(255, 255, 255, 0.25); border: none; color: #ffffff;
+      padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700;
+      cursor: pointer; flex-shrink: 0;
+    `;
+    copyBtn.onclick = (e) => {
+      e.stopPropagation();
+      copyTextToClipboard(msg, (ok) => {
+        copyBtn.innerText = ok ? '✓ Copied' : 'Failed';
+        setTimeout(() => { copyBtn.innerText = 'Copy'; }, 2000);
+      });
+    };
+    toast.appendChild(copyBtn);
+  }
+
   document.body.appendChild(toast);
 }
 
@@ -1539,22 +2017,7 @@ function closeModal() {
   document.getElementById('modalOverlay').classList.remove('active');
 }
 
-function showToast(msg) {
-  const existing = document.querySelector('.toast-banner');
-  if (existing) existing.remove();
-
-  const toast = document.createElement('div');
-  toast.className = 'toast-banner';
-  toast.innerText = msg;
-  toast.style.cssText = `
-    position: fixed; top: 70px; left: 50%; transform: translateX(-50%);
-    background: rgba(6, 182, 212, 0.95); color: #090d16;
-    padding: 8px 16px; border-radius: 20px; font-size: 12px; font-weight: 800;
-    z-index: 2000; box-shadow: 0 4px 14px rgba(0,0,0,0.5);
-    animation: fadeInOut 2.5s forwards;
-  `;
-  document.body.appendChild(toast);
-}
+// Unified showToast already defined above
 
 function escapeHtml(str) {
   return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
