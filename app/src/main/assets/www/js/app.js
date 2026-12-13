@@ -10,28 +10,30 @@ let appState = {
   savedServers: [],
   pollingInterval: 5,
   pollingTimer: null,
-  dockerSegment: 'containers',
-  currentPath: '/var/www',
+  procSegment: 'pm2',
+  servicesFilterRunningOnly: true,
+  hiddenSections: {},
+  currentPath: null,
   serverMetrics: {
     hostname: '—',
     os: '—',
     ip: '—',
     uptime: '—',
     cpu: 0,
+    cpuCores: 1,
     ram: 0,
     ramUsed: '0 MB',
     ramTotal: '0 MB',
+    ramAvail: '0 MB',
     disk: 0,
     diskUsed: '0 GB',
     diskTotal: '0 GB',
+    diskFree: '0 GB',
     loadAvg: '0.00, 0.00, 0.00'
   },
-  services: {
-    docker: false,
-    pm2: false,
-    nginx: false,
-    mongo: false
-  },
+  services: {},
+  topProcesses: [],
+  listeningPorts: [],
   files: [],
   projects: [],
   pm2: [],
@@ -65,7 +67,8 @@ document.addEventListener('DOMContentLoaded', () => {
   loadSavedServers();
   renderColorSwatches();
   renderSavedServersList();
-  
+  renderDisconnectedSavedList();
+
   if (appState.savedServers.length > 0) {
     applyServerToForm(appState.savedServers[0]);
   } else {
@@ -94,6 +97,31 @@ function saveServersToStorage() {
   try {
     localStorage.setItem('ops_saved_servers', JSON.stringify(appState.savedServers));
   } catch (e) {}
+  renderDisconnectedSavedList();
+}
+
+function renderDisconnectedSavedList() {
+  const section = document.getElementById('discoSavedSection');
+  const container = document.getElementById('discoSavedList');
+  if (!section || !container) return;
+
+  const list = appState.savedServers || [];
+  if (list.length === 0) {
+    section.style.display = 'none';
+    container.innerHTML = '';
+    return;
+  }
+
+  section.style.display = 'block';
+  container.innerHTML = list.slice(0, 6).map(s => {
+    const sc = getColorObj(s.color);
+    return `
+      <button type="button" class="disco-saved-chip" onclick="connectSavedServer('${s.id}')" style="border-color: ${sc.hex}55;">
+        <span class="color-dot" style="background:${sc.hex};"></span>
+        <span>${escapeHtml(s.name || s.host)}</span>
+      </button>
+    `;
+  }).join('');
 }
 
 // Login Screen UI Controllers
@@ -579,21 +607,73 @@ function fallbackCopy(text, cb) {
   }
 }
 
+// Native Async SSH Bridge
+window.__nativeSSHCallbacks = {};
+window.__onNativeSSHResult = function(reqId, jsonPayload) {
+  const cb = window.__nativeSSHCallbacks[reqId];
+  if (cb) {
+    delete window.__nativeSSHCallbacks[reqId];
+    cb(jsonPayload);
+  }
+};
+
+function callNativeSSHAsync(method, args) {
+  return new Promise((resolve, reject) => {
+    if (!window.AndroidSSH) {
+      reject(new Error('Native Android SSH Bridge is only available inside the Android APK.'));
+      return;
+    }
+    const asyncMethod = method + 'Async';
+    if (typeof window.AndroidSSH[asyncMethod] === 'function') {
+      const reqId = 'ssh_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+      window.__nativeSSHCallbacks[reqId] = (raw) => {
+        try {
+          resolve(JSON.parse(raw));
+        } catch (e) {
+          reject(e);
+        }
+      };
+      try {
+        window.AndroidSSH[asyncMethod](reqId, ...args);
+      } catch (e) {
+        delete window.__nativeSSHCallbacks[reqId];
+        reject(e);
+      }
+    } else {
+      try {
+        const raw = window.AndroidSSH[method](...args);
+        resolve(JSON.parse(raw));
+      } catch (e) {
+        reject(e);
+      }
+    }
+  });
+}
+
+function shellSingleQuote(str) {
+  return "'" + String(str).replace(/'/g, "'\\''") + "'";
+}
+
 // SSH Execution Helper
 async function runSSHCommand(cmd) {
-  if (!appState.isConnected && !window._connecting) return { success: false, stdout: '', stderr: 'Not connected', exitCode: 1 };
-  
+  if (!appState.isConnected && !window._connecting) {
+    return { success: false, stdout: '', stderr: 'Not connected', exitCode: 1 };
+  }
+
   let finalCmd = cmd;
-  if (appState.activeServer && appState.activeServer.useSudo && appState.activeServer.sudoPassword) {
-    const sudoPass = appState.activeServer.sudoPassword.replace(/"/g, '\\"');
-    finalCmd = `echo "${sudoPass}" | sudo -S ${cmd}`;
+  if (appState.activeServer && appState.activeServer.useSudo && appState.activeServer.user !== 'root') {
+    const sudoPass = appState.activeServer.sudoPassword ||
+      (appState.activeServer.authType !== 'key' ? appState.activeServer.password : '');
+    if (sudoPass) {
+      finalCmd = `printf '%s\\n' ${shellSingleQuote(sudoPass)} | sudo -S -p '' sh -c ${shellSingleQuote(cmd)}`;
+    } else {
+      finalCmd = `sudo -n sh -c ${shellSingleQuote(cmd)}`;
+    }
   }
 
   if (window.AndroidSSH) {
     try {
-      const raw = window.AndroidSSH.execCommand(finalCmd);
-      const res = JSON.parse(raw);
-      return res;
+      return await callNativeSSHAsync('execCommand', [finalCmd]);
     } catch (e) {
       return { success: false, stdout: '', stderr: e.message || String(e), exitCode: 1 };
     }
@@ -616,7 +696,7 @@ function handleOpsConnectSubmit(e) {
 
   const name = document.getElementById('opsName').value.trim();
   const host = document.getElementById('opsHost').value.trim();
-  const port = parseInt(document.getElementById('opsPort').value) || 22;
+  const port = parseInt(document.getElementById('opsPort').value, 10) || 22;
   const user = document.getElementById('opsUser').value.trim();
   const color = document.getElementById('opsServerColor')?.value || 'slate';
   const authType = document.getElementById('opsAuthType')?.value || 'password';
@@ -631,6 +711,11 @@ function handleOpsConnectSubmit(e) {
 
   if (!host || !user) {
     showLoginError('Host and Username are required');
+    return;
+  }
+
+  if (authType === 'key' && !keyText.trim()) {
+    showLoginError('Please select a .pem/.key file or paste your private key');
     return;
   }
 
@@ -651,7 +736,7 @@ function handleOpsConnectSubmit(e) {
   };
 
   if (remember) {
-    let existing = appState.savedServers.find(s => s.host === host && s.user === user);
+    let existing = appState.savedServers.find(s => s.host === host && s.user === user && (s.port || 22) === port);
     if (!existing) {
       appState.savedServers.unshift(profile);
     } else {
@@ -674,7 +759,14 @@ function handleOpsConnectSubmit(e) {
   executeConnection(profile);
 }
 
-function executeConnection(serverProfile) {
+async function executeConnection(serverProfile) {
+  if (window._connecting) return;
+
+  if (serverProfile.authType === 'key' && !(serverProfile.keyText || '').trim()) {
+    showLoginError('Private key (.pem / OpenSSH key) is required for key authentication');
+    return;
+  }
+
   const spinner = document.getElementById('btnConnectSpinner');
   const btnText = document.getElementById('btnConnectText');
   const lockIcon = document.getElementById('btnConnectLockIcon');
@@ -687,149 +779,233 @@ function executeConnection(serverProfile) {
   window._connecting = true;
   hideLoginError();
 
-  setTimeout(async () => {
-    let connectOk = false;
-    let errorMsg = '';
+  let connectOk = false;
+  let errorMsg = '';
 
-    // If auth is key, pass keyPassphrase as password parameter
-    const effectivePass = (serverProfile.authType === 'key') ? (serverProfile.keyPassphrase || '') : (serverProfile.password || '');
+  const effectivePass = (serverProfile.authType === 'key')
+    ? (serverProfile.keyPassphrase || '')
+    : (serverProfile.password || '');
 
-    if (window.AndroidSSH) {
-      try {
-        const raw = window.AndroidSSH.connect(
-          serverProfile.host,
-          serverProfile.port || 22,
-          serverProfile.user,
-          serverProfile.authType || 'password',
-          effectivePass,
-          serverProfile.keyText || ''
-        );
-        const res = JSON.parse(raw);
-        if (res.success) {
-          connectOk = true;
-        } else {
-          errorMsg = res.error || 'SSH Connection Failed';
-        }
-      } catch (e) {
-        errorMsg = e.message || String(e);
-      }
+  try {
+    const res = await callNativeSSHAsync('connect', [
+      serverProfile.host,
+      serverProfile.port || 22,
+      serverProfile.user,
+      serverProfile.authType || 'password',
+      effectivePass,
+      serverProfile.keyText || ''
+    ]);
+    if (res && res.success) {
+      connectOk = true;
     } else {
-      errorMsg = 'Native Android SSH Bridge is only available inside the Android APK.';
+      errorMsg = (res && res.error) ? res.error : 'SSH Connection Failed';
     }
+  } catch (e) {
+    errorMsg = e.message || String(e);
+  }
 
-    if (spinner) spinner.style.display = 'none';
-    if (lockIcon) lockIcon.style.display = 'inline-block';
-    if (btnText) btnText.innerText = 'Connect to Server';
-    if (submitBtn) submitBtn.disabled = false;
-    window._connecting = false;
+  if (spinner) spinner.style.display = 'none';
+  if (lockIcon) lockIcon.style.display = 'inline-block';
+  if (btnText) btnText.innerText = 'Connect to Server';
+  if (submitBtn) submitBtn.disabled = false;
+  window._connecting = false;
 
-    if (!connectOk) {
-      showLoginError(`SSH Connection Failed:\n${errorMsg}`);
-      return;
-    }
+  if (!connectOk) {
+    showLoginError(`SSH Connection Failed:\n${errorMsg}`);
+    return;
+  }
 
-    appState.isConnected = true;
-    appState.activeServer = serverProfile;
+  appState.isConnected = true;
+  appState.activeServer = serverProfile;
+  appState.currentPath = null;
 
-    // Update Header & UI
+  updateConnectedUIState(serverProfile);
+  closeLoginScreen();
+  showToast(`Connected to ${serverProfile.name || serverProfile.host}`);
+
+  await loadRealServerData();
+  startPolling();
+}
+
+function updateConnectedUIState(serverProfile) {
+  const connected = !!serverProfile;
+  const discoView = document.getElementById('dashDisconnectedView');
+  const connView = document.getElementById('dashConnectedView');
+  const discoCard = document.getElementById('cardDisconnectOption');
+  if (discoView) discoView.style.display = connected ? 'none' : 'block';
+  if (connView) connView.style.display = connected ? 'block' : 'none';
+  if (discoCard) discoCard.style.display = connected ? 'block' : 'none';
+
+  const hostEl = document.getElementById('headerServerName');
+  const termEl = document.getElementById('termConnectedServer');
+  const dashTitleEl = document.getElementById('dashServerDisplayTitle');
+  const statusEl = document.getElementById('connStatus');
+  const pill = document.getElementById('activeServerPill');
+  const dot = document.getElementById('headerPulseDot');
+
+  if (connected) {
     const sc = getColorObj(serverProfile.color);
-    const hostEl = document.getElementById('headerServerName');
-    if (hostEl) hostEl.innerText = serverProfile.name || serverProfile.host;
-    const termEl = document.getElementById('termConnectedServer');
-    if (termEl) termEl.innerText = `${serverProfile.name || serverProfile.host} (${serverProfile.host})`;
-    
-    const statusEl = document.getElementById('connStatus');
+    const label = serverProfile.name || serverProfile.host;
+    if (hostEl) hostEl.innerText = label;
+    if (dashTitleEl) dashTitleEl.innerText = label;
+    if (termEl) termEl.innerText = `${label} (${serverProfile.host})`;
     if (statusEl) {
       statusEl.innerText = 'CONNECTED';
       statusEl.style.color = 'var(--accent-success)';
     }
-
-    const pill = document.getElementById('activeServerPill');
     if (pill) {
       pill.style.borderColor = sc.id !== 'slate' ? `${sc.hex}77` : 'var(--border-color)';
-      const dot = pill.querySelector('.pulse-dot');
-      if (dot && sc.id !== 'slate') {
-        dot.style.backgroundColor = sc.hex;
-        dot.style.boxShadow = `0 0 8px ${sc.hex}`;
-      }
     }
-
-    closeLoginScreen();
-    showToast(`Connected to ${serverProfile.name || serverProfile.host}`);
-
-    // Fetch Live Server Telemetries
-    await loadRealServerData();
-    startPolling();
-  }, 100);
+    if (dot) {
+      const dotColor = sc.id !== 'slate' ? sc.hex : 'var(--accent-success)';
+      dot.style.backgroundColor = dotColor;
+      dot.style.boxShadow = `0 0 8px ${dotColor}`;
+    }
+  } else {
+    if (hostEl) hostEl.innerText = 'Select Server';
+    if (dashTitleEl) dashTitleEl.innerText = 'Dashboard';
+    if (termEl) termEl.innerText = 'Remote Server';
+    if (statusEl) {
+      statusEl.innerText = 'DISCONNECTED';
+      statusEl.style.color = 'var(--text-muted)';
+    }
+    if (pill) pill.style.borderColor = 'var(--border-color)';
+    if (dot) {
+      dot.style.backgroundColor = 'var(--text-muted)';
+      dot.style.boxShadow = 'none';
+    }
+    renderDisconnectedSavedList();
+  }
 }
 
-// Live SSH Server Data Loader & Parser
+function disconnectCurrentServer() {
+  if (appState.pollingTimer) {
+    clearInterval(appState.pollingTimer);
+    appState.pollingTimer = null;
+  }
+  if (window.AndroidSSH) {
+    try {
+      window.AndroidSSH.disconnect();
+    } catch (e) {}
+  }
+  appState.isConnected = false;
+  appState.activeServer = null;
+  appState.currentPath = null;
+  updateConnectedUIState(null);
+  renderSavedServersList();
+  showToast('Disconnected from server');
+  openLoginScreen();
+}
+
+// Live SSH Server Data Loader & Parser (Linux + macOS compatible)
 async function loadRealServerData() {
   if (!appState.isConnected) return;
 
-  // 1. Fetch System Telemetry via SSH
-  const sysInfoRes = await runSSHCommand(`hostname; uname -sr; cat /etc/os-release | grep PRETTY_NAME; uptime; free -b; df -b /`);
+  const baseCmd = [
+    'uname -s',
+    'hostname',
+    'uname -sr',
+    'grep "^PRETTY_NAME=" /etc/os-release 2>/dev/null || sw_vers -productName 2>/dev/null',
+    'uptime',
+    'df -Pk / | tail -n 1',
+    'nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1'
+  ].join('; ');
+
+  const sysInfoRes = await runSSHCommand(baseCmd);
   const sysOut = sysInfoRes.stdout || '';
-
   const lines = sysOut.split('\n').map(l => l.trim()).filter(Boolean);
-  
-  let hostname = appState.activeServer ? appState.activeServer.host : 'Linux Host';
-  let osName = 'Linux Server';
-  let uptimeStr = 'Up';
-  let loadAvgStr = '0.00, 0.00, 0.00';
 
-  if (lines.length > 0) hostname = lines[0];
+  const osType = lines[0] || 'Linux';
+  const hostname = lines[1] || (appState.activeServer ? appState.activeServer.host : 'Server');
+  let osName = lines[2] || osType;
   const prettyOsLine = lines.find(l => l.startsWith('PRETTY_NAME='));
   if (prettyOsLine) {
     osName = prettyOsLine.split('=')[1].replace(/"/g, '');
-  } else if (lines.length > 1) {
-    osName = lines[1];
+  } else if (osType === 'Darwin' && lines[3] && !lines[3].includes('load average')) {
+    osName = `${lines[3]} (${lines[2] || 'Darwin'})`;
   }
 
-  const uptimeLine = lines.find(l => l.includes('load average') || l.includes('up '));
+  let uptimeStr = 'Up';
+  let loadAvgStr = '0.00, 0.00, 0.00';
+  const uptimeLine = lines.find(l => l.includes('load average') || l.includes('load averages') || l.includes(' up '));
   if (uptimeLine) {
-    const upParts = uptimeLine.split('load average:');
-    if (upParts[0]) uptimeStr = upParts[0].trim();
-    if (upParts[1]) loadAvgStr = upParts[1].trim();
-  }
-
-  // Parse Memory (free -b)
-  let ramUsedVal = 0, ramTotalVal = 0, ramPct = 0;
-  const memLine = lines.find(l => l.startsWith('Mem:'));
-  if (memLine) {
-    const p = memLine.split(/\s+/);
-    if (p.length >= 3) {
-      ramTotalVal = parseFloat(p[1]) || 0;
-      ramUsedVal = parseFloat(p[2]) || 0;
-      if (ramTotalVal > 0) ramPct = (ramUsedVal / ramTotalVal) * 100;
+    const loadMatch = uptimeLine.match(/load averages?:\s*(.+)$/i);
+    if (loadMatch) {
+      loadAvgStr = loadMatch[1].trim();
+      uptimeStr = uptimeLine.slice(0, loadMatch.index).replace(/,\s*$/, '').trim();
+    } else {
+      uptimeStr = uptimeLine;
     }
   }
 
-  // Parse Disk (df -b /)
-  let diskUsedVal = 0, diskTotalVal = 0, diskPct = 0;
-  const rootDiskLine = lines.find(l => l.endsWith(' /') || l.includes(' /'));
-  if (rootDiskLine) {
-    const dp = rootDiskLine.split(/\s+/);
-    if (dp.length >= 4) {
-      diskTotalVal = parseFloat(dp[1]) || 0;
-      diskUsedVal = parseFloat(dp[2]) || 0;
-      if (dp[4] && dp[4].includes('%')) {
-        diskPct = parseFloat(dp[4]) || 0;
-      } else if (diskTotalVal > 0) {
-        diskPct = (diskUsedVal / diskTotalVal) * 100;
+  const lastLine = lines[lines.length - 1] || '';
+  const cpuCores = /^\d+$/.test(lastLine) ? parseInt(lastLine, 10) : 1;
+
+  // Parse Disk from df -Pk / (1K-blocks)
+  let diskUsedVal = 0, diskTotalVal = 0, diskFreeVal = 0, diskPct = 0;
+  const diskLine = lines.find(l => l.startsWith('/') && /\s\d+%\s+\/$/.test(l)) || lines.find(l => l.endsWith(' /'));
+  if (diskLine) {
+    const dp = diskLine.split(/\s+/);
+    if (dp.length >= 5) {
+      diskTotalVal = (parseFloat(dp[1]) || 0) * 1024;
+      diskUsedVal = (parseFloat(dp[2]) || 0) * 1024;
+      diskFreeVal = (parseFloat(dp[3]) || 0) * 1024;
+      diskPct = parseFloat(dp[4]) || (diskTotalVal > 0 ? (diskUsedVal / diskTotalVal) * 100 : 0);
+    }
+  }
+
+  // Parse Memory & CPU (OS-aware)
+  let ramUsedVal = 0, ramTotalVal = 0, ramAvailVal = 0, ramPct = 0, cpuPct = 0;
+  if (osType === 'Darwin') {
+    const macRes = await runSSHCommand(`sysctl -n hw.memsize; vm_stat; top -l 1 -n 0 2>/dev/null | grep -i 'CPU usage'`);
+    const macOut = macRes.stdout || '';
+    const macLines = macOut.split('\n').map(l => l.trim()).filter(Boolean);
+    if (macLines[0] && /^\d+$/.test(macLines[0])) {
+      ramTotalVal = parseFloat(macLines[0]) || 0;
+    }
+    const pageSizeMatch = macOut.match(/page size of (\d+) bytes/i);
+    const pageSize = pageSizeMatch ? parseInt(pageSizeMatch[1], 10) : 4096;
+    const getPages = (label) => {
+      const m = macOut.match(new RegExp(`${label}:\\s*(\\d+)`, 'i'));
+      return m ? parseInt(m[1], 10) : 0;
+    };
+    const active = getPages('Pages active');
+    const wired = getPages('Pages wired down');
+    const compressed = getPages('Pages occupied by compressor');
+    const free = getPages('Pages free');
+    const inactive = getPages('Pages inactive');
+    if (ramTotalVal > 0) {
+      ramUsedVal = (active + wired + compressed) * pageSize;
+      ramAvailVal = Math.max(0, ramTotalVal - ramUsedVal);
+      if (ramUsedVal === 0 && (free + inactive) > 0) {
+        ramAvailVal = (free + inactive) * pageSize;
+        ramUsedVal = Math.max(0, ramTotalVal - ramAvailVal);
+      }
+      ramPct = Math.min(100, (ramUsedVal / ramTotalVal) * 100);
+    }
+    const cpuMatch = macOut.match(/([0-9.]+)%\s*idle/i);
+    if (cpuMatch) {
+      cpuPct = Math.max(0, Math.min(100, 100 - parseFloat(cpuMatch[1])));
+    }
+  } else {
+    const linuxRes = await runSSHCommand(`free -b 2>/dev/null | grep '^Mem:'; top -bn1 2>/dev/null | grep -i 'Cpu(s)' || awk '/^cpu /{u=$2+$4; t=$2+$4+$5; if(t>0) printf "CPU_PCT:%.1f\\n", (u*100)/t}' /proc/stat 2>/dev/null`);
+    const linuxOut = linuxRes.stdout || '';
+    const memLine = linuxOut.split('\n').find(l => l.trim().startsWith('Mem:'));
+    if (memLine) {
+      const p = memLine.trim().split(/\s+/);
+      if (p.length >= 3) {
+        ramTotalVal = parseFloat(p[1]) || 0;
+        ramUsedVal = parseFloat(p[2]) || 0;
+        ramAvailVal = p.length >= 7 ? (parseFloat(p[6]) || 0) : Math.max(0, ramTotalVal - ramUsedVal);
+        if (ramTotalVal > 0) ramPct = (ramUsedVal / ramTotalVal) * 100;
       }
     }
-  }
-
-  // Parse CPU Usage
-  const cpuRes = await runSSHCommand(`top -bn1 | grep "Cpu(s)" || mpstat 1 1 | tail -n 1`);
-  let cpuPct = 12.5;
-  const cpuOut = cpuRes.stdout || '';
-  if (cpuOut.includes('id,')) {
-    const match = cpuOut.match(/([0-9.]+)\s*id/);
-    if (match && match[1]) {
-      const idle = parseFloat(match[1]);
-      cpuPct = Math.max(0, Math.min(100, 100 - idle));
+    const topMatch = linuxOut.match(/([0-9.]+)\s*%?\s*id/i);
+    const procMatch = linuxOut.match(/CPU_PCT:([0-9.]+)/);
+    if (topMatch) {
+      cpuPct = Math.max(0, Math.min(100, 100 - parseFloat(topMatch[1])));
+    } else if (procMatch) {
+      cpuPct = Math.max(0, Math.min(100, parseFloat(procMatch[1])));
     }
   }
 
@@ -839,31 +1015,62 @@ async function loadRealServerData() {
     ip: appState.activeServer ? appState.activeServer.host : '127.0.0.1',
     uptime: uptimeStr,
     cpu: cpuPct,
+    cpuCores,
     ram: ramPct,
     ramUsed: formatBytes(ramUsedVal),
     ramTotal: formatBytes(ramTotalVal),
+    ramAvail: formatBytes(ramAvailVal),
     disk: diskPct,
     diskUsed: formatBytes(diskUsedVal),
     diskTotal: formatBytes(diskTotalVal),
+    diskFree: formatBytes(diskFreeVal),
     loadAvg: loadAvgStr
   };
 
-  // 2. Fetch Active Services Status
-  const srvRes = await runSSHCommand(`systemctl is-active docker; pm2 -v; systemctl is-active nginx; systemctl is-active mongod`);
-  const srvOut = srvRes.stdout || '';
-  const srvLines = srvOut.split('\n').map(l => l.trim());
+  // Top processes, services, and listening ports
+  const [procRes, srvRes, portRes] = await Promise.all([
+    runSSHCommand(`(ps -eo pid,pcpu,pmem,comm --sort=-pcpu 2>/dev/null || ps -eo pid,pcpu,pmem,comm -r 2>/dev/null) | head -n 6`),
+    runSSHCommand(`for s in docker nginx mongod redis postgres mysql sshd; do (systemctl is-active "$s" 2>/dev/null | grep -qx active || pgrep -x "$s" >/dev/null 2>&1) && echo "$s:active" || echo "$s:inactive"; done; command -v pm2 >/dev/null 2>&1 && echo "pm2:active" || echo "pm2:inactive"`),
+    runSSHCommand(`(ss -tuln 2>/dev/null || netstat -tuln 2>/dev/null || lsof -iTCP -sTCP:LISTEN -n -P 2>/dev/null) | head -n 25`)
+  ]);
 
-  appState.services = {
-    docker: srvLines[0] === 'active',
-    pm2: srvLines[1] && !srvLines[1].includes('command not found') && !srvLines[1].includes('no '),
-    nginx: srvLines[2] === 'active',
-    mongo: srvLines[3] === 'active'
-  };
+  const procLines = (procRes.stdout || '').split('\n').map(l => l.trim()).filter(Boolean);
+  appState.topProcesses = procLines.slice(1, 6).map(l => {
+    const parts = l.split(/\s+/);
+    return {
+      pid: parts[0] || '',
+      cpu: parts[1] || '0.0',
+      mem: parts[2] || '0.0',
+      name: parts.slice(3).join(' ') || 'proc'
+    };
+  });
 
-  await fetchLiveFiles();
-  await fetchLivePM2();
-  await fetchLiveDocker();
-  await fetchLiveProjects();
+  const servicesMap = {};
+  (srvRes.stdout || '').split('\n').map(l => l.trim()).filter(Boolean).forEach(line => {
+    const [k, v] = line.split(':');
+    if (k) servicesMap[k] = v === 'active';
+  });
+  appState.services = servicesMap;
+
+  const portSet = new Set();
+  (portRes.stdout || '').split('\n').forEach(line => {
+    if (!/LISTEN|tcp|udp/i.test(line)) return;
+    const matches = line.match(/:(\d{2,5})\b/g);
+    if (matches) {
+      matches.forEach(m => {
+        const p = m.slice(1);
+        if (parseInt(p, 10) > 0 && parseInt(p, 10) <= 65535) portSet.add(p);
+      });
+    }
+  });
+  appState.listeningPorts = Array.from(portSet).sort((a, b) => Number(a) - Number(b)).slice(0, 16);
+
+  await Promise.all([
+    fetchLiveFiles(),
+    fetchLivePM2(),
+    fetchLiveDocker(),
+    fetchLiveProjects()
+  ]);
 
   renderAllViews();
 }
@@ -879,37 +1086,161 @@ function formatBytes(bytes) {
 // 1. Dashboard
 function renderDashboard() {
   const m = appState.serverMetrics;
-  document.getElementById('dashHostname').innerText = m.hostname;
-  document.getElementById('dashOS').innerText = m.os;
-  document.getElementById('dashIP').innerText = m.ip;
-  document.getElementById('dashUptime').innerText = m.uptime;
-
-  document.getElementById('cpuVal').innerText = `${m.cpu.toFixed(1)}%`;
-  document.getElementById('cpuBar').style.width = `${m.cpu}%`;
-  document.getElementById('loadAvg').innerText = `Load: ${m.loadAvg}`;
-
-  document.getElementById('ramVal').innerText = `${m.ram.toFixed(1)}%`;
-  document.getElementById('ramBar').style.width = `${m.ram}%`;
-  document.getElementById('ramSub').innerText = `${m.ramUsed} / ${m.ramTotal}`;
-
-  document.getElementById('diskVal').innerText = `${m.disk.toFixed(1)}%`;
-  document.getElementById('diskBar').style.width = `${m.disk}%`;
-  document.getElementById('diskSub').innerText = `${m.diskUsed} / ${m.diskTotal}`;
-
-  // Update Service Chips
-  const setChip = (id, active) => {
+  const setText = (id, text) => {
     const el = document.getElementById(id);
-    if (el) {
-      el.className = `service-chip ${active ? 'active' : ''}`;
-      const stateEl = el.querySelector('.srv-state');
-      if (stateEl) stateEl.innerText = active ? 'RUNNING' : 'STOPPED';
-    }
+    if (el) el.innerText = text;
+  };
+  const setWidth = (id, pct) => {
+    const el = document.getElementById(id);
+    if (el) el.style.width = `${Math.max(0, Math.min(100, pct))}%`;
   };
 
-  setChip('srvDocker', appState.services.docker);
-  setChip('srvPM2', appState.services.pm2);
-  setChip('srvNginx', appState.services.nginx);
-  setChip('srvMongo', appState.services.mongo);
+  setText('dashHostname', m.hostname);
+  setText('dashOS', m.os);
+  setText('dashIP', m.ip);
+  setText('dashUptime', m.uptime);
+  setText('dashLastUpdatedText', `Updated ${new Date().toLocaleTimeString()}`);
+
+  setText('cpuVal', `${m.cpu.toFixed(1)}%`);
+  setWidth('cpuBar', m.cpu);
+  setText('loadAvg', `Load: ${m.loadAvg}`);
+  setText('cpuCores', `${m.cpuCores || 1} Core${(m.cpuCores || 1) > 1 ? 's' : ''}`);
+
+  setText('ramVal', `${m.ram.toFixed(1)}%`);
+  setWidth('ramBar', m.ram);
+  setText('ramSub', `${m.ramUsed} / ${m.ramTotal}`);
+  setText('ramAvailSub', `Avail: ${m.ramAvail || '0 B'}`);
+
+  setText('diskVal', `${m.disk.toFixed(1)}%`);
+  setWidth('diskBar', m.disk);
+  setText('diskSub', `${m.diskUsed} / ${m.diskTotal}`);
+  setText('diskFreeSub', `Free: ${m.diskFree || '0 B'}`);
+
+  // Top Processes
+  const topContainer = document.getElementById('topProcContainer');
+  const topCountEl = document.getElementById('topProcCount');
+  if (topCountEl) topCountEl.innerText = appState.topProcesses.length;
+  if (topContainer) {
+    if (appState.topProcesses.length === 0) {
+      topContainer.innerHTML = `<div class="table-loading-text">No process telemetry available</div>`;
+    } else {
+      topContainer.innerHTML = appState.topProcesses.map(p => `
+        <div class="top-proc-row">
+          <span class="top-proc-name">${escapeHtml(p.name)}</span>
+          <span class="top-proc-stats">PID ${escapeHtml(p.pid)} • CPU ${escapeHtml(p.cpu)}% • MEM ${escapeHtml(p.mem)}%</span>
+        </div>
+      `).join('');
+    }
+  }
+
+  // Services Grid
+  renderServicesGrid();
+
+  // Listening Ports
+  const portsContainer = document.getElementById('portsContainer');
+  const portsCount = document.getElementById('activePortsCount');
+  if (portsCount) portsCount.innerText = appState.listeningPorts.length;
+  if (portsContainer) {
+    if (appState.listeningPorts.length === 0) {
+      portsContainer.innerHTML = `<div class="table-loading-text">No open listening ports detected</div>`;
+    } else {
+      portsContainer.innerHTML = appState.listeningPorts.map(p => `<span class="port-tag">:${escapeHtml(p)}</span>`).join('');
+    }
+  }
+}
+
+function renderServicesGrid() {
+  const container = document.getElementById('servicesGridContainer');
+  if (!container) return;
+  const entries = Object.entries(appState.services || {});
+  const visible = appState.servicesFilterRunningOnly ? entries.filter(([, active]) => active) : entries;
+  if (visible.length === 0) {
+    container.innerHTML = `<div class="table-loading-text">${appState.servicesFilterRunningOnly ? 'No tracked daemons active' : 'No services detected'}</div>`;
+    return;
+  }
+  container.innerHTML = visible.map(([name, active]) => `
+    <div class="service-chip ${active ? 'active' : 'inactive'}">
+      <span class="status-dot"></span>
+      <span class="srv-name">${escapeHtml(name.toUpperCase())}</span>
+      <span class="srv-state">${active ? 'RUNNING' : 'STOPPED'}</span>
+    </div>
+  `).join('');
+}
+
+function toggleServicesFilter() {
+  appState.servicesFilterRunningOnly = !appState.servicesFilterRunningOnly;
+  const btn = document.getElementById('btnToggleServiceFilter');
+  if (btn) {
+    btn.innerText = appState.servicesFilterRunningOnly ? 'Running Only' : 'Show All';
+    btn.classList.toggle('active', appState.servicesFilterRunningOnly);
+  }
+  renderServicesGrid();
+}
+
+function toggleSectionCollapse(secId) {
+  const sec = document.getElementById(secId);
+  if (!sec) return;
+  sec.classList.toggle('collapsed');
+  const btn = sec.querySelector('.card-collapse-btn');
+  if (btn) btn.innerHTML = sec.classList.contains('collapsed') ? '+' : '&minus;';
+}
+
+function openDashboardCustomizerModal() {
+  const sections = [
+    { id: 'dashSecBanner', label: 'System Overview' },
+    { id: 'dashSecGauges', label: 'CPU / RAM / Disk Gauges' },
+    { id: 'dashSecActions', label: 'Quick Actions' },
+    { id: 'dashSecTopProc', label: 'Top Active Processes' },
+    { id: 'dashSecServices', label: 'Services & Daemons' },
+    { id: 'dashSecPorts', label: 'Listening Ports' }
+  ];
+  const rows = sections.map(s => {
+    const hidden = !!appState.hiddenSections[s.id];
+    return `
+      <div class="pref-row">
+        <span>${s.label}</span>
+        <label class="toggle-switch">
+          <input type="checkbox" ${!hidden ? 'checked' : ''} onchange="toggleDashboardSection('${s.id}', this.checked)">
+          <span class="slider"></span>
+        </label>
+      </div>
+    `;
+  }).join('');
+  openModal('Customize Dashboard', rows);
+}
+
+function toggleDashboardSection(secId, visible) {
+  appState.hiddenSections[secId] = !visible;
+  const el = document.getElementById(secId);
+  if (el) el.style.display = visible ? '' : 'none';
+}
+
+async function quickActionReloadWeb() {
+  showToast('Reloading web server...');
+  const res = await runSSHCommand(`systemctl reload nginx 2>/dev/null || nginx -s reload 2>/dev/null || systemctl reload apache2 2>/dev/null`);
+  showToast(res.exitCode === 0 ? 'Web server reloaded' : (res.stderr || 'Failed to reload web server'), res.exitCode !== 0);
+}
+
+async function quickActionRestartPM2() {
+  showToast('Restarting PM2 processes...');
+  const res = await runSSHCommand(`pm2 restart all 2>&1`);
+  await fetchLivePM2();
+  renderPM2();
+  showToast(res.exitCode === 0 ? 'PM2 processes restarted' : (res.stdout || res.stderr || 'PM2 restart failed'), res.exitCode !== 0);
+}
+
+async function quickActionFlushCache() {
+  showToast('Flushing OS page cache...');
+  const res = await runSSHCommand(`sync && echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || sync`);
+  await loadRealServerData();
+  showToast(res.exitCode === 0 ? 'Filesystem buffers synced' : 'Cache flush requires root privileges', res.exitCode !== 0);
+}
+
+async function quickActionRebootServer() {
+  if (!confirm('Reboot remote server now? Your SSH session will disconnect.')) return;
+  showToast('Sending reboot command...');
+  await runSSHCommand(`reboot || shutdown -r now`);
+  disconnectCurrentServer();
 }
 
 async function refreshDashboard() {
@@ -920,7 +1251,14 @@ async function refreshDashboard() {
 
 // 2. Files
 async function fetchLiveFiles() {
-  const res = await runSSHCommand(`ls -la --time-style=long-iso "${appState.currentPath}"`);
+  if (!appState.currentPath) {
+    const pwdRes = await runSSHCommand(`pwd`);
+    const homeDir = (pwdRes.stdout || '').trim();
+    appState.currentPath = homeDir && homeDir.startsWith('/') ? homeDir : '/';
+  }
+
+  const quotedPath = shellSingleQuote(appState.currentPath);
+  const res = await runSSHCommand(`ls -la --time-style=long-iso ${quotedPath} 2>/dev/null || ls -la ${quotedPath}`);
   const stdout = res.stdout || '';
 
   const fileList = [];
@@ -933,11 +1271,12 @@ async function fetchLiveFiles() {
     if (parts.length >= 8) {
       const perm = parts[0];
       const isDir = perm.startsWith('d');
-      const sizeBytes = parseInt(parts[4]) || 0;
-      const mod = `${parts[5]} ${parts[6]}`;
-      const name = parts.slice(7).join(' ');
+      const sizeBytes = parseInt(parts[4], 10) || 0;
+      const isLongIso = /^\d{4}-\d{2}-\d{2}$/.test(parts[5]);
+      const mod = isLongIso ? `${parts[5]} ${parts[6]}` : `${parts[5]} ${parts[6]} ${parts[7]}`;
+      const name = isLongIso ? parts.slice(7).join(' ') : parts.slice(8).join(' ');
 
-      if (name === '.' || name === '..') continue;
+      if (!name || name === '.' || name === '..') continue;
 
       fileList.push({
         name,
@@ -956,7 +1295,8 @@ function renderFiles() {
   const container = document.getElementById('fileListContainer');
   const breadcrumbs = document.getElementById('fileBreadcrumbs');
 
-  const parts = appState.currentPath.split('/').filter(Boolean);
+  const currentPath = appState.currentPath || '/';
+  const parts = currentPath.split('/').filter(Boolean);
   let crumbHtml = `<span onclick="navigateToPath('/')">/</span> `;
   let accumulated = '';
   parts.forEach((p, idx) => {
@@ -1007,7 +1347,8 @@ async function navigateToPath(path) {
 }
 
 async function navigateUpDirectory() {
-  const parts = appState.currentPath.split('/').filter(Boolean);
+  const currentPath = appState.currentPath || '/';
+  const parts = currentPath.split('/').filter(Boolean);
   if (parts.length > 0) {
     parts.pop();
     appState.currentPath = '/' + parts.join('/');
@@ -1041,10 +1382,10 @@ async function openFileEditor(fileName) {
 async function saveFileContent(fileName) {
   const filePath = (appState.currentPath.endsWith('/') ? appState.currentPath : appState.currentPath + '/') + fileName;
   const content = document.getElementById('modalFileContent').value;
-  
+
   showToast(`Saving ${fileName}...`);
-  const safeContent = content.replace(/'/g, "'\\''");
-  const res = await runSSHCommand(`cat << 'EOF' > "${filePath}"\n${content}\nEOF`);
+  const eofMarker = `__OPSDECK_EOF_${Date.now()}__`;
+  const res = await runSSHCommand(`cat << '${eofMarker}' > ${shellSingleQuote(filePath)}\n${content}\n${eofMarker}`);
 
   closeModal();
   if (res.exitCode === 0) {
@@ -1378,13 +1719,30 @@ async function fetchLiveDocker() {
   appState.dockerImages = imageList;
 }
 
-function switchDockerSegment(seg) {
-  appState.dockerSegment = seg;
-  document.getElementById('segContainers').classList.toggle('active', seg === 'containers');
-  document.getElementById('segImages').classList.toggle('active', seg === 'images');
+function switchProcSegment(seg) {
+  appState.procSegment = seg;
+  const setActive = (id, active) => {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle('active', active);
+  };
+  const setVis = (id, visible) => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = visible ? 'block' : 'none';
+  };
+  setActive('segProcPM2', seg === 'pm2');
+  setActive('segProcContainers', seg === 'containers');
+  setActive('segProcImages', seg === 'images');
+  setVis('procPM2View', seg === 'pm2');
+  setVis('procContainersView', seg === 'containers');
+  setVis('procImagesView', seg === 'images');
+}
 
-  document.getElementById('dockerContainersView').style.display = seg === 'containers' ? 'block' : 'none';
-  document.getElementById('dockerImagesView').style.display = seg === 'images' ? 'block' : 'none';
+async function refreshProcessesTab() {
+  if (!appState.isConnected) return;
+  await Promise.all([fetchLivePM2(), fetchLiveDocker()]);
+  renderPM2();
+  renderDocker();
+  showToast('Refreshed processes & containers');
 }
 
 function renderDocker() {
@@ -1598,427 +1956,10 @@ function showToast(msg, isError = false) {
 
 function escapeHtml(str) {
   if (typeof str !== 'string') return String(str || '');
-  return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-
-
-function handleFileClick(name, isDir) {
-  if (isDir) {
-    appState.currentPath = (appState.currentPath.endsWith('/') ? appState.currentPath : appState.currentPath + '/') + name;
-    renderFiles();
-  } else {
-    openFileEditor(name);
-  }
-}
-
-function navigateToPath(path) {
-  appState.currentPath = path;
-  renderFiles();
-}
-
-function navigateUpDirectory() {
-  const parts = appState.currentPath.split('/').filter(Boolean);
-  if (parts.length > 0) {
-    parts.pop();
-    appState.currentPath = '/' + parts.join('/');
-    renderFiles();
-  }
-}
-
-function filterFileList() {
-  const query = document.getElementById('fileSearchInput').value.toLowerCase();
-  document.querySelectorAll('#fileListContainer .file-row').forEach(r => {
-    r.style.display = r.innerText.toLowerCase().includes(query) ? 'flex' : 'none';
-  });
-}
-
-function openFileEditor(fileName) {
-  openModal(`Edit ${fileName}`, `
-    <div class="form-group">
-      <label>File Content (${fileName})</label>
-      <textarea id="modalFileContent" class="form-input font-mono" rows="12">
-// Remote SSH File Editor
-const express = require('express');
-const app = express();
-
-app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', server: '${appState.activeServer ? appState.activeServer.name : "STT"}' });
-});
-
-app.listen(3000, () => console.log('API live on port 3000'));
-      </textarea>
-    </div>
-    <button class="btn btn-primary btn-block" onclick="saveFileContent('${fileName}')">Save Remote File</button>
-  `);
-}
-
-function saveFileContent(fileName) {
-  closeModal();
-  showToast(`Saved remote file ${fileName}`);
-}
-
-function createFileModal() {
-  openModal('Create New File', `
-    <div class="form-group">
-      <label>File Name</label>
-      <input type="text" id="newFileName" class="form-input" placeholder="e.g. config.json">
-    </div>
-    <button class="btn btn-primary btn-block" onclick="createNewFile()">Create File</button>
-  `);
-}
-
-function createNewFile() {
-  const name = document.getElementById('newFileName').value.trim();
-  if (name) {
-    appState.files.unshift({ name, isDir: false, size: '0 B', mod: 'Just now', perm: '-rw-r--r--' });
-    renderFiles();
-    closeModal();
-    showToast(`Created ${name}`);
-  }
-}
-
-function createDirectoryModal() {
-  openModal('Create Folder', `
-    <div class="form-group">
-      <label>Folder Name</label>
-      <input type="text" id="newFolderName" class="form-input" placeholder="e.g. assets">
-    </div>
-    <button class="btn btn-primary btn-block" onclick="createNewFolder()">Create Folder</button>
-  `);
-}
-
-function createNewFolder() {
-  const name = document.getElementById('newFolderName').value.trim();
-  if (name) {
-    appState.files.unshift({ name, isDir: true, size: '4.0 KB', mod: 'Just now', perm: 'drwxr-xr-x' });
-    renderFiles();
-    closeModal();
-    showToast(`Created folder ${name}`);
-  }
-}
-
-function deleteFileItem(name) {
-  if (confirm(`Delete ${name}?`)) {
-    appState.files = appState.files.filter(f => f.name !== name);
-    renderFiles();
-    showToast(`Deleted ${name}`);
-  }
-}
-
-// 3. Projects
-function renderProjects() {
-  const container = document.getElementById('projectsContainer');
-  let html = '';
-  appState.projects.forEach(p => {
-    const isOnline = p.status === 'online';
-    html += `
-      <div class="project-card">
-        <div class="item-header">
-          <div>
-            <div class="item-title">${p.name}</div>
-            <div class="item-sub">${p.path} • Branch: <span style="color:var(--accent-cyan)">${p.branch}</span></div>
-          </div>
-          <span class="badge ${isOnline ? 'badge-online' : 'badge-stopped'}">${p.status}</span>
-        </div>
-        <div class="item-sub" style="margin-top: 4px;">Repo: ${p.repo}</div>
-        <div class="item-controls">
-          ${isOnline ? 
-            `<button class="btn btn-sm btn-secondary" onclick="controlProject('${p.id}', 'restart')">🔄 Restart</button>
-             <button class="btn btn-sm btn-danger-outline" onclick="controlProject('${p.id}', 'stop')">⏹ Stop</button>` :
-            `<button class="btn btn-sm btn-primary" onclick="controlProject('${p.id}', 'start')">▶ Start</button>`
-          }
-          <button class="btn btn-sm btn-secondary" onclick="pullProjectGit('${p.id}')"> Git Pull</button>
-          <button class="btn btn-sm btn-secondary" onclick="viewProjectLogs('${p.name}')">📋 Logs</button>
-        </div>
-      </div>
-    `;
-  });
-  container.innerHTML = html;
-}
-
-function controlProject(id, action) {
-  const p = appState.projects.find(x => x.id === id);
-  if (p) {
-    p.status = action === 'stop' ? 'stopped' : 'online';
-    renderProjects();
-    showToast(`Project ${p.name} ${action}ed`);
-  }
-}
-
-function pullProjectGit(id) {
-  const p = appState.projects.find(x => x.id === id);
-  if (p) showToast(`Git pull complete for ${p.name}`);
-}
-
-function viewProjectLogs(name) {
-  openModal(`${name} Logs`, `
-    <pre class="form-input font-mono" style="height: 250px; overflow-y: auto; font-size:11px;">
-[2026-09-01 11:10:00] INFO [System] Project worker initialized
-[2026-09-01 11:11:05] GET /api/v1/health 200 - 1.2ms
-    </pre>
-  `);
-}
-
-function openAddProjectModal() {
-  openModal('Add Project', `
-    <div class="form-group">
-      <label>Project Name</label>
-      <input type="text" id="projName" class="form-input" placeholder="My Web App">
-    </div>
-    <div class="form-group">
-      <label>Server Directory Path</label>
-      <input type="text" id="projPath" class="form-input" value="/var/www/newapp">
-    </div>
-    <button class="btn btn-primary btn-block" onclick="saveNewProject()">Register Project</button>
-  `);
-}
-
-function saveNewProject() {
-  const name = document.getElementById('projName').value.trim();
-  const path = document.getElementById('projPath').value.trim();
-  if (name && path) {
-    appState.projects.unshift({ id: 'p-' + Date.now(), name, path, repo: 'Custom Repo', status: 'online', branch: 'main', lastDeploy: 'Just now' });
-    renderProjects();
-    closeModal();
-    showToast(`Added ${name}`);
-  }
-}
-
-// 4. PM2
-function renderPM2() {
-  const container = document.getElementById('pm2Container');
-  let html = '';
-  appState.pm2.forEach(p => {
-    const isOnline = p.status === 'online';
-    html += `
-      <div class="pm2-card">
-        <div class="item-header">
-          <div>
-            <div class="item-title">${p.id}. ${p.name}</div>
-            <div class="item-sub">PID: ${p.pid} • Uptime: ${p.uptime} • Restarts: ${p.restarts}</div>
-          </div>
-          <span class="badge ${isOnline ? 'badge-online' : 'badge-errored'}">${p.status}</span>
-        </div>
-        <div class="item-stats-row">
-          <div class="stat-box"><span class="stat-lbl">CPU</span><span class="stat-val" style="color:var(--accent-cyan);">${p.cpu}%</span></div>
-          <div class="stat-box"><span class="stat-lbl">Memory</span><span class="stat-val" style="color:#06b6d4;">${p.memory} MB</span></div>
-          <div class="stat-box"><span class="stat-lbl">Restarts</span><span class="stat-val" style="color:var(--accent-warning);">${p.restarts}</span></div>
-        </div>
-        <div class="item-controls">
-          ${isOnline ? 
-            `<button class="btn btn-sm btn-secondary" onclick="controlPM2(${p.id}, 'restart')">🔄 Restart</button>
-             <button class="btn btn-sm btn-danger-outline" onclick="controlPM2(${p.id}, 'stop')">⏹ Stop</button>` :
-            `<button class="btn btn-sm btn-primary" onclick="controlPM2(${p.id}, 'start')">▶ Start</button>`
-          }
-          <button class="btn btn-sm btn-secondary" onclick="viewPM2Logs('${p.name}')">📋 Logs</button>
-        </div>
-      </div>
-    `;
-  });
-  container.innerHTML = html;
-}
-
-function controlPM2(id, action) {
-  const p = appState.pm2.find(x => x.id === id);
-  if (p) {
-    if (action === 'start') { p.status = 'online'; p.pid = Math.floor(2000 + Math.random()*5000); }
-    if (action === 'stop') { p.status = 'stopped'; p.pid = 0; p.cpu = 0; p.memory = 0; }
-    if (action === 'restart') { p.status = 'online'; p.restarts++; }
-    renderPM2();
-    showToast(`PM2 ${p.name} ${action}ed`);
-  }
-}
-
-function refreshPM2() {
-  renderPM2();
-  showToast('Refreshed PM2 processes');
-}
-
-function flushPM2Logs() { showToast('Flushed PM2 log files'); }
-function cleanPM2Disk() { document.getElementById('pm2JunkSize').innerText = '0 B'; showToast('PM2 disk space reclaimed'); }
-
-function viewPM2Logs(name) {
-  openModal(`PM2 Logs (${name})`, `<pre class="form-input font-mono" style="height:220px; overflow-y:auto;">[PM2] ${name} online\n[PM2] Listening on port 3000</pre>`);
-}
-
-// 5. Docker
-function switchDockerSegment(seg) {
-  appState.dockerSegment = seg;
-  document.getElementById('segContainers').classList.toggle('active', seg === 'containers');
-  document.getElementById('segImages').classList.toggle('active', seg === 'images');
-
-  document.getElementById('dockerContainersView').style.display = seg === 'containers' ? 'block' : 'none';
-  document.getElementById('dockerImagesView').style.display = seg === 'images' ? 'block' : 'none';
-}
-
-function renderDocker() {
-  const cContainer = document.getElementById('dockerContainersContainer');
-  let cHtml = '';
-  appState.dockerContainers.forEach(c => {
-    const isRunning = c.state === 'running';
-    cHtml += `
-      <div class="docker-card">
-        <div class="item-header">
-          <div>
-            <div class="item-title">📦 ${c.name}</div>
-            <div class="item-sub">${c.image} • ${c.ports.join(', ')}</div>
-          </div>
-          <span class="badge ${isRunning ? 'badge-running' : 'badge-stopped'}">${c.status}</span>
-        </div>
-        <div class="item-stats-row">
-          <div class="stat-box"><span class="stat-lbl">CPU</span><span class="stat-val" style="color:var(--accent-cyan);">${c.cpu}%</span></div>
-          <div class="stat-box"><span class="stat-lbl">Memory</span><span class="stat-val" style="color:#06b6d4;">${c.memory} MB</span></div>
-          <div class="stat-box"><span class="stat-lbl">State</span><span class="stat-val">${c.state}</span></div>
-        </div>
-        <div class="item-controls">
-          ${isRunning ? 
-            `<button class="btn btn-sm btn-secondary" onclick="controlDocker('${c.id}', 'restart')">🔄 Restart</button>
-             <button class="btn btn-sm btn-danger-outline" onclick="controlDocker('${c.id}', 'stop')">⏹ Stop</button>` :
-            `<button class="btn btn-sm btn-primary" onclick="controlDocker('${c.id}', 'start')">▶ Start</button>`
-          }
-          <button class="btn btn-sm btn-secondary" onclick="viewDockerLogs('${c.name}')">📋 Logs</button>
-        </div>
-      </div>
-    `;
-  });
-  cContainer.innerHTML = cHtml;
-
-  const iContainer = document.getElementById('dockerImagesContainer');
-  let iHtml = '';
-  appState.dockerImages.forEach(img => {
-    iHtml += `
-      <div class="docker-card">
-        <div class="item-header">
-          <div>
-            <div class="item-title">${img.repo}:${img.tag}</div>
-            <div class="item-sub">Size: ${img.size} • Created: ${img.created}</div>
-          </div>
-        </div>
-      </div>
-    `;
-  });
-  iContainer.innerHTML = iHtml;
-}
-
-function controlDocker(id, action) {
-  const c = appState.dockerContainers.find(x => x.id === id);
-  if (c) {
-    if (action === 'start') { c.state = 'running'; c.status = 'Up 1 second'; }
-    if (action === 'stop') { c.state = 'stopped'; c.status = 'Exited (0)'; c.cpu = 0; c.memory = 0; }
-    if (action === 'restart') { c.state = 'running'; c.status = 'Up 1 second'; }
-    renderDocker();
-    showToast(`Container ${c.name} ${action}ed`);
-  }
-}
-
-function pruneDockerSystem() {
-  if (confirm('Prune unused Docker resources?')) {
-    showToast('Docker system pruned');
-  }
-}
-
-function viewDockerLogs(name) {
-  openModal(`Docker Container Logs (${name})`, `<pre class="form-input font-mono" style="height:220px; overflow-y:auto;">2026-09-01T11:11:00Z Container online</pre>`);
-}
-
-// 6. Terminal
-function handleTerminalSubmit(e) {
-  e.preventDefault();
-  const input = document.getElementById('termInput');
-  const cmd = input.value.trim();
-  if (cmd) {
-    sendTermCmd(cmd);
-    input.value = '';
-  }
-}
-
-function sendTermCmd(cmd) {
-  const output = document.getElementById('terminalOutput');
-  const user = appState.activeServer ? appState.activeServer.user : 'root';
-  const host = appState.activeServer ? appState.activeServer.name.toLowerCase() : 'opsdeck';
-  
-  const prompt = `<div class="term-line"><span class="term-green">${user}@${host}:~#</span> <span class="term-cmd">${escapeHtml(cmd)}</span></div>`;
-  output.insertAdjacentHTML('beforeend', prompt);
-
-  let res = '';
-  const c = cmd.toLowerCase().trim();
-  if (c === 'ls' || c === 'ls -la') {
-    res = `total 36
-drwxr-xr-x 6 root root 4096 Sep 01 11:05 .
-drwxr-xr-x 3 root root 4096 Aug 20 09:00 ..
--rw-r--r-- 1 root root  412 Aug 10 12:00 .env
--rw-r--r-- 1 root root 1240 Aug 30 16:40 package.json
--rw-r--r-- 1 root root18432 Sep 01 11:05 server.js
-drwxr-xr-x 4 root root 4096 Aug 28 09:15 src`;
-  } else if (c.startsWith('pm2')) {
-    res = `┌────┬────────────────────┬──────────┬──────┬───────────┬──────────┬──────────┐
-│ id │ name               │ mode     │ pid  │ status    │ restart  │ cpu      │
-├────┼────────────────────┼──────────┼──────┼───────────┼──────────┼──────────┤
-│ 0  │ api-server         │ fork     │ 6120 │ online    │ 0        │ 1.4%     │
-│ 1  │ auth-service       │ fork     │ 6145 │ online    │ 2        │ 0.6%     │
-└────┴────────────────────┴──────────┴──────┴───────────┴──────────┴──────────┘`;
-  } else if (c.startsWith('docker')) {
-    res = `CONTAINER ID   IMAGE          COMMAND                  CREATED        STATUS
-c14a28f110     mongo:6.0      "docker-entrypoint.s…"   3 weeks ago    Up 18 days
-f891b29a88     redis:alpine   "docker-entrypoint.s…"   1 month ago    Up 18 days`;
-  } else if (c === 'htop') {
-    res = `  1  [|||||||                  18.4%]   Tasks: 38, 96 thr; 1 running
-  Mem[|||||||||||||||    4.65G/8.00G]   Load average: 0.24 0.18 0.15`;
-  } else if (c === 'df -h') {
-    res = `Filesystem      Size  Used Avail Use% Mounted on
-/dev/sda1       120G   44.1G   75.9G  37% /`;
-  } else if (c === 'ufw' || c === 'ufw status') {
-    res = `Status: active
-
-To                         Action      From
---                         ------      ----
-22/tcp                     ALLOW       Anywhere
-80/tcp                     ALLOW       Anywhere
-443/tcp                    ALLOW       Anywhere`;
-  } else {
-    res = `Executed command: ${cmd} (exit status 0)`;
-  }
-
-  output.insertAdjacentHTML('beforeend', `<div class="term-line">${res}</div>`);
-  output.scrollTop = output.scrollHeight;
-}
-
-function sendTermCtrlC() { sendTermCmd('^C'); }
-function clearTerminal() {
-  document.getElementById('terminalOutput').innerHTML = `
-    <div class="term-line info">Connected to <span class="term-green">${appState.activeServer ? appState.activeServer.name : "Server"}</span> via SSH</div>
-  `;
-}
-
-// Auto Polling
-function updatePollingInterval() {
-  appState.pollingInterval = parseInt(document.getElementById('cfgInterval').value);
-  startPolling();
-  showToast(`Polling set to ${appState.pollingInterval}s`);
-}
-
-function startPolling() {
-  if (appState.pollingTimer) clearInterval(appState.pollingTimer);
-  if (appState.pollingInterval > 0) {
-    appState.pollingTimer = setInterval(() => {
-      if (appState.isConnected && appState.currentTab === 'dashboard') refreshDashboard();
-    }, appState.pollingInterval * 1000);
-  }
-}
-
-// Helpers & Modals
-function openModal(title, contentHtml) {
-  document.getElementById('modalTitle').innerText = title;
-  document.getElementById('modalBody').innerHTML = contentHtml;
-  document.getElementById('modalOverlay').classList.add('active');
-}
-
-function closeModal() {
-  document.getElementById('modalOverlay').classList.remove('active');
-}
-
-// Unified showToast already defined above
-
-function escapeHtml(str) {
-  return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
