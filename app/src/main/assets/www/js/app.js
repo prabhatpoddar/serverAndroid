@@ -103,6 +103,8 @@ document.addEventListener('DOMContentLoaded', () => {
   resetNewServerFormFields();
   switchLoginSegment('saved');
   updateSSHCommandPreview();
+  const closeBtn = document.getElementById('btnCloseLogin');
+  if (closeBtn) closeBtn.style.display = appState.isConnected ? 'flex' : 'none';
   checkPendingExternalBackup();
   initPullToRefresh();
 });
@@ -208,12 +210,75 @@ function switchLoginSegment(seg) {
       layout.classList.add('show-form');
     } else {
       layout.classList.remove('show-form');
+      window._editingServerId = null;
+      const editBanner = document.getElementById('formEditBanner');
+      if (editBanner) editBanner.style.display = 'none';
+      const segLabel = document.getElementById('segNewConnectLabel');
+      if (segLabel) segLabel.innerText = 'New Connection';
     }
   }
 }
 
 function openNewConnectionForm() {
+  window._editingServerId = null;
+  const editBanner = document.getElementById('formEditBanner');
+  if (editBanner) editBanner.style.display = 'none';
+  const segLabel = document.getElementById('segNewConnectLabel');
+  if (segLabel) segLabel.innerText = 'New Connection';
   resetNewServerFormFields();
+  switchLoginSegment('form');
+}
+
+function applyServerToForm(server) {
+  if (!server) return;
+  const nameEl = document.getElementById('opsName');
+  const hostEl = document.getElementById('opsHost');
+  const portEl = document.getElementById('opsPort');
+  const userEl = document.getElementById('opsUser');
+  const passEl = document.getElementById('opsPassword');
+  const keyTextEl = document.getElementById('opsKeyText');
+  const keyPassEl = document.getElementById('opsKeyPassphrase');
+  const sudoToggle = document.getElementById('opsSudoToggle');
+  const sudoPassEl = document.getElementById('opsSudoPassword');
+  const rememberEl = document.getElementById('opsRememberServer');
+
+  if (nameEl) nameEl.value = server.name || '';
+  if (hostEl) hostEl.value = server.host || '';
+  if (portEl) portEl.value = server.port || 22;
+  if (userEl) userEl.value = server.user || server.username || '';
+
+  selectServerColor(server.color || 'slate');
+
+  const authType = server.authType === 'key' ? 'key' : 'password';
+  setOpsAuthMethod(authType);
+
+  if (passEl) passEl.value = server.password || '';
+  if (keyTextEl) keyTextEl.value = server.keyText || '';
+  if (keyPassEl) keyPassEl.value = server.keyPassphrase || '';
+
+  window._selectedPemFileName = server.keyFileName || (server.keyText ? 'key.pem' : null);
+  updatePemFileStatus(window._selectedPemFileName || '');
+
+  if (sudoToggle) sudoToggle.checked = !!server.useSudo;
+  if (sudoPassEl) sudoPassEl.value = server.sudoPassword || '';
+  toggleSudoPasswordInput();
+
+  if (rememberEl) rememberEl.checked = true;
+  updateSSHCommandPreview();
+  hideLoginError();
+}
+
+function editSavedServer(id) {
+  const target = (appState.savedServers || []).find(s => s.id === id);
+  if (!target) return;
+  applyServerToForm(target);
+  window._editingServerId = target.id;
+  const editBanner = document.getElementById('formEditBanner');
+  const editNameEl = document.getElementById('formEditTargetName');
+  if (editNameEl) editNameEl.innerText = target.name || target.host;
+  if (editBanner) editBanner.style.display = 'flex';
+  const segLabel = document.getElementById('segNewConnectLabel');
+  if (segLabel) segLabel.innerText = 'Edit Connection';
   switchLoginSegment('form');
 }
 
@@ -337,12 +402,15 @@ function clearPemKey() {
 function updatePemFileStatus(fileName) {
   const nameEl = document.getElementById('pemKeyFileName');
   const clearBtn = document.getElementById('btnClearKey');
+  const dropzone = document.getElementById('pemKeyDropzone');
   if (fileName) {
     if (nameEl) nameEl.innerText = fileName;
-    if (clearBtn) clearBtn.style.display = 'inline-block';
+    if (clearBtn) clearBtn.style.display = 'inline-flex';
+    if (dropzone) dropzone.classList.add('has-key');
   } else {
-    if (nameEl) nameEl.innerText = 'Select or drop a .pem private key file…';
+    if (nameEl) nameEl.innerText = 'Select or paste a .pem key…';
     if (clearBtn) clearBtn.style.display = 'none';
+    if (dropzone) dropzone.classList.remove('has-key');
   }
 }
 
@@ -377,16 +445,29 @@ function copySSHCommandPreview() {
 
 // Saved Servers Rendering & Management
 function filterSavedServers(query) {
+  const clearBtn = document.getElementById('btnClearSavedSearch');
+  if (clearBtn) clearBtn.style.display = query && query.trim() ? 'inline-flex' : 'none';
   renderSavedServersList(query);
+}
+
+function clearSavedServerFilter() {
+  const input = document.getElementById('savedServerFilter');
+  if (input) {
+    input.value = '';
+    input.focus();
+  }
+  filterSavedServers('');
 }
 
 function renderSavedServersList(filter = '') {
   const container = document.getElementById('savedServersContainer');
   const countEl = document.getElementById('savedServersCount');
   const searchBox = document.getElementById('savedSearchBox');
+  const clearBtn = document.getElementById('btnClearSavedSearch');
   const allServers = appState.savedServers || [];
   if (countEl) countEl.innerText = allServers.length;
-  if (searchBox) searchBox.style.display = allServers.length > 0 ? 'flex' : 'none';
+  if (searchBox) searchBox.style.display = allServers.length > 0 ? 'block' : 'none';
+  if (clearBtn) clearBtn.style.display = filter && filter.trim() ? 'inline-flex' : 'none';
   if (!container) return;
 
   let list = allServers;
@@ -403,16 +484,20 @@ function renderSavedServersList(filter = '') {
     container.innerHTML = `
       <div class="saved-empty-state">
         <div class="saved-empty-icon">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.9">
             <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
             <rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect>
             <line x1="6" y1="6" x2="6.01" y2="6"></line>
             <line x1="6" y1="18" x2="6.01" y2="18"></line>
           </svg>
         </div>
-        <div class="saved-empty-title">${filter ? 'No matching servers' : 'No saved servers yet'}</div>
-        <div class="saved-empty-desc">${filter ? 'Try a different filter keyword.' : 'Tap + New Connection or import a Mac ServerCTL .vault backup.'}</div>
-        ${filter ? '' : `
+        <div class="saved-empty-title">${filter ? 'No matching servers' : 'No Saved Servers Yet'}</div>
+        <div class="saved-empty-desc">${filter ? 'No profiles match your search query.' : 'Create a new SSH connection or import a ServerCTL .vault / JSON backup.'}</div>
+        ${filter ? `
+          <div class="saved-empty-actions">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="clearSavedServerFilter()">Clear Search</button>
+          </div>
+        ` : `
           <div class="saved-empty-actions" style="gap: 8px; flex-wrap: wrap;">
             <button type="button" class="btn btn-primary btn-sm" onclick="openNewConnectionForm()">+ New Connection</button>
             <button type="button" class="btn btn-secondary btn-sm" onclick="triggerImportServers()">Import .vault / .json</button>
@@ -424,48 +509,78 @@ function renderSavedServersList(filter = '') {
   }
 
   let html = '';
-  list.forEach(s => {
+  list.forEach((s, idx) => {
     const isActive = appState.isConnected && appState.activeServer && appState.activeServer.id === s.id;
     const isConnecting = window._connecting && window._connectingServerId === s.id;
     const sc = getColorObj(s.color);
     const accentColor = sc.id !== 'slate' ? sc.hex : 'var(--accent-cyan)';
+    const delayMs = Math.min(idx * 28, 220);
 
     // Auth icon
     let iconSvg = '';
     if (s.useSudo) {
-      iconSvg = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-1 6h2v2h-2V7zm0 4h2v6h-2v-6z"/></svg>`;
+      iconSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`;
     } else if (s.authType === 'key') {
-      iconSvg = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 14c-2.76 0-5-2.24-5-5s2.24-5 5-5c2.42 0 4.44 1.72 4.9 4h6.1v2h2v2h2v2h-2.1v2h-2v-2h-3v-2H11.9c-.46 2.28-2.48 4-4.9 4zm0-8C5.34 6 4 7.34 4 9s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>`;
+      iconSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-2-2l2 2m-8 6a6 6 0 1 0 8.49 8.49L21.49 14l-2.83-2.83-2.83 2.83-1.41-1.41 1.41-1.42-2.12-2.12z"/></svg>`;
     } else {
-      iconSvg = `<svg viewBox="0 0 24 24" fill="currentColor"><rect x="2" y="3" width="20" height="7" rx="1.5"/><rect x="2" y="14" width="20" height="7" rx="1.5"/><circle cx="6" cy="6.5" r="1.5" fill="#090d16"/><circle cx="6" cy="17.5" r="1.5" fill="#090d16"/></svg>`;
+      iconSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="1.5"/><rect x="2" y="14" width="20" height="7" rx="1.5"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>`;
     }
 
     const envBadgeHtml = sc.tag ? `
-      <span class="server-badge-env" style="background: ${sc.hex}25; color: ${sc.hex}; border: 1px solid ${sc.hex}44;">
+      <span class="server-badge-env" style="background: ${sc.hex}22; color: ${sc.hex}; border: 1px solid ${sc.hex}44;">
         ${sc.tag}
       </span>
     ` : '';
 
+    const sudoBadgeHtml = s.useSudo ? `<span class="server-badge-sudo">SUDO</span>` : '';
+
+    const portSuffix = (s.port && Number(s.port) !== 22) ? `:${s.port}` : '';
+    const endpointLabel = `${escapeHtml(s.user || 'root')}@${escapeHtml(s.host || '')}${portSuffix}`;
+    const authLabel = s.authType === 'key' ? 'PEM Key' : 'Password';
+
     const statusHtml = isConnecting
-      ? `<span class="saved-connecting-pill"><span class="spinner" style="width:12px;height:12px;"></span>Connecting...</span>`
-      : (isActive ? `<span class="saved-active-pill">Connected</span>` : '');
+      ? `<span class="saved-connecting-pill"><span class="spinner" style="width:11px;height:11px;"></span>Connecting</span>`
+      : (isActive ? `<span class="saved-active-pill"><span class="saved-active-dot"></span>Connected</span>` : '');
 
     html += `
-      <div class="saved-server-item ${isActive ? 'active' : ''} ${isConnecting ? 'connecting' : ''}" style="border-left: 3px solid ${sc.hex};" onclick="connectSavedServer('${s.id}')">
+      <div class="saved-server-item ${isActive ? 'active' : ''} ${isConnecting ? 'connecting' : ''}" style="--server-accent: ${sc.hex}; animation-delay: ${delayMs}ms;" onclick="connectSavedServer('${s.id}')">
         <div class="saved-server-main">
-          <div class="saved-server-icon-badge" style="color: ${accentColor};">
+          <div class="saved-server-icon-badge" style="color: ${accentColor}; border-color: ${accentColor}33; background: ${accentColor}14;">
             ${iconSvg}
           </div>
           <div class="saved-server-details">
             <div class="saved-server-title-row">
               <span class="item-server-name">${escapeHtml(s.name || s.host)}</span>
               ${envBadgeHtml}
+              ${sudoBadgeHtml}
+            </div>
+            <div class="saved-server-meta-row">
+              <span class="item-server-host">${endpointLabel}</span>
+              <span class="item-auth-chip">&middot; ${authLabel}</span>
             </div>
           </div>
         </div>
         <div class="saved-server-actions" onclick="event.stopPropagation()">
           ${statusHtml}
-          <button type="button" class="btn-delete-server" onclick="deleteSavedServer('${s.id}')" title="Remove server">&times;</button>
+          <button type="button" class="btn-server-action" onclick="editSavedServer('${s.id}')" title="Edit server">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+              <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+            </svg>
+          </button>
+          <button type="button" class="btn-delete-server" onclick="deleteSavedServer('${s.id}')" title="Remove server">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="3 6 5 6 21 6"></polyline>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+            </svg>
+          </button>
+          ${!isActive && !isConnecting ? `
+            <span class="server-connect-chevron" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="9 18 15 12 9 6"></polyline>
+              </svg>
+            </span>
+          ` : ''}
         </div>
       </div>
     `;
@@ -1251,12 +1366,19 @@ function handleOpsConnectSubmit(e) {
   };
 
   if (remember) {
-    let existing = appState.savedServers.find(s => s.host === host && s.user === user && (s.port || 22) === port);
+    let existing = window._editingServerId
+      ? appState.savedServers.find(s => s.id === window._editingServerId)
+      : null;
+    if (!existing) {
+      existing = appState.savedServers.find(s => s.host === host && s.user === user && (s.port || 22) === port);
+    }
     if (!existing) {
       appState.savedServers.unshift(profile);
     } else {
       existing.name = profile.name;
+      existing.host = host;
       existing.port = port;
+      existing.user = user;
       existing.color = color;
       existing.authType = authType;
       existing.password = password;
@@ -1267,6 +1389,7 @@ function handleOpsConnectSubmit(e) {
       existing.sudoPassword = sudoPassword;
       profile = existing;
     }
+    window._editingServerId = null;
     saveServersToStorage();
     renderSavedServersList();
   }
@@ -1368,6 +1491,8 @@ async function executeConnection(serverProfile) {
 
 function updateConnectedUIState(serverProfile) {
   const connected = !!serverProfile;
+  const closeBtn = document.getElementById('btnCloseLogin');
+  if (closeBtn) closeBtn.style.display = connected ? 'flex' : 'none';
   const discoView = document.getElementById('dashDisconnectedView');
   const connView = document.getElementById('dashConnectedView');
   const discoCard = document.getElementById('cardDisconnectOption');
