@@ -327,7 +327,7 @@
             </svg>
           </div>
           <h2 class="disco-title">No Server Connected</h2>
-          <p class="disco-desc">Connect via SSH to monitor live system telemetry, resource gauges, active processes, and remote shell sessions.</p>
+          <p class="disco-desc">Connect via SSH to monitor live system telemetry and manage your server.</p>
           <button class="btn btn-primary btn-lg btn-block" onclick="openLoginScreen()" style="max-width: 320px; margin: 18px auto 8px;">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M5 12h14"/></svg>
             Connect to Server
@@ -345,38 +345,28 @@
           <div class="page-title-row">
             <div>
               <h2 id="dashServerDisplayTitle">Dashboard</h2>
-              <p class="subtitle" id="dashLastUpdatedText">Live System Telemetry & Health</p>
+              <p class="subtitle" id="dashLastUpdatedText">Live System Telemetry</p>
             </div>
-            <div class="btn-group">
-              <button class="btn btn-sm btn-secondary" onclick="openDashboardCustomizerModal()" title="Customize Dashboard Layout">
-                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
-                Layout
-              </button>
-              <button class="btn btn-sm btn-primary" id="btnDashRefresh" onclick="refreshDashboard()">
-                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" id="iconRefreshSpin"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
-                Refresh
-              </button>
-            </div>
+            <button class="btn btn-sm btn-primary" id="btnDashRefresh" onclick="refreshDashboard()">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" id="iconRefreshSpin"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
+              Refresh
+            </button>
           </div>
 
-          <!-- Section 1: System Overview Banner -->
+          <!-- Compact System Info Strip -->
           <div class="card glass-card banner-card dash-section" id="dashSecBanner">
-            <div class="section-card-header">
-              <span class="card-title">System Overview</span>
-              <button class="card-collapse-btn" onclick="toggleSectionCollapse('dashSecBanner')">&minus;</button>
-            </div>
-            <div class="server-info-grid card-content-body">
+            <div class="server-info-grid">
               <div class="info-item">
-                <span class="info-label">Hostname</span>
+                <span class="info-label">Host</span>
                 <span class="info-val font-mono" id="dashHostname">—</span>
               </div>
               <div class="info-item">
-                <span class="info-label">OS & Kernel</span>
-                <span class="info-val" id="dashOS">—</span>
+                <span class="info-label">IP</span>
+                <span class="info-val highlight-ip font-mono" id="dashIP">—</span>
               </div>
               <div class="info-item">
-                <span class="info-label">IP Address</span>
-                <span class="info-val highlight-ip font-mono" id="dashIP">—</span>
+                <span class="info-label">OS</span>
+                <span class="info-val" id="dashOS">—</span>
               </div>
               <div class="info-item">
                 <span class="info-label">Uptime</span>
@@ -385,145 +375,85 @@
             </div>
           </div>
 
-          <!-- Section 2: Health Telemetry Gauges -->
+          <!-- Square Health Telemetry Cards -->
           <div class="metrics-grid dash-section" id="dashSecGauges">
             <div class="card metric-card">
               <div class="metric-header">
-                <div class="metric-label-group">
-                  <span class="metric-icon-badge metric-icon-cpu">
-                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
-                  </span>
-                  <span class="metric-title">CPU Load</span>
-                </div>
+                <span class="metric-icon-badge metric-icon-cpu">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
+                </span>
+                <span class="metric-title">CPU</span>
+              </div>
+              <div class="metric-center">
                 <span class="metric-val" id="cpuVal">0.0%</span>
+                <div class="progress-bar">
+                  <div class="progress-fill cpu-fill" id="cpuBar" style="width: 0%;"></div>
+                </div>
               </div>
-              <div class="progress-bar">
-                <div class="progress-fill cpu-fill" id="cpuBar" style="width: 0%;"></div>
-              </div>
-              <div class="metric-meta-row">
-                <span class="metric-sub" id="loadAvg">Load: 0.00, 0.00, 0.00</span>
-                <span class="metric-sub" id="cpuCores">1 Core</span>
-              </div>
+              <span class="metric-sub" id="cpuCores">1c · 0.00</span>
             </div>
 
             <div class="card metric-card">
               <div class="metric-header">
-                <div class="metric-label-group">
-                  <span class="metric-icon-badge metric-icon-ram">
-                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
-                  </span>
-                  <span class="metric-title">Memory (RAM)</span>
-                </div>
+                <span class="metric-icon-badge metric-icon-ram">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+                </span>
+                <span class="metric-title">RAM</span>
+              </div>
+              <div class="metric-center">
                 <span class="metric-val" id="ramVal">0.0%</span>
+                <div class="progress-bar">
+                  <div class="progress-fill ram-fill" id="ramBar" style="width: 0%;"></div>
+                </div>
               </div>
-              <div class="progress-bar">
-                <div class="progress-fill ram-fill" id="ramBar" style="width: 0%;"></div>
-              </div>
-              <div class="metric-meta-row">
-                <span class="metric-sub" id="ramSub">0 MB / 0 MB</span>
-                <span class="metric-sub" id="ramAvailSub">Avail: 0 MB</span>
-              </div>
+              <span class="metric-sub" id="ramSub">0 / 0 B</span>
             </div>
 
             <div class="card metric-card">
               <div class="metric-header">
-                <div class="metric-label-group">
-                  <span class="metric-icon-badge metric-icon-disk">
-                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
-                  </span>
-                  <span class="metric-title">Disk Storage</span>
-                </div>
+                <span class="metric-icon-badge metric-icon-disk">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+                </span>
+                <span class="metric-title">Disk</span>
+              </div>
+              <div class="metric-center">
                 <span class="metric-val" id="diskVal">0.0%</span>
+                <div class="progress-bar">
+                  <div class="progress-fill disk-fill" id="diskBar" style="width: 0%;"></div>
+                </div>
               </div>
-              <div class="progress-bar">
-                <div class="progress-fill disk-fill" id="diskBar" style="width: 0%;"></div>
-              </div>
-              <div class="metric-meta-row">
-                <span class="metric-sub" id="diskSub">0 GB / 0 GB</span>
-                <span class="metric-sub" id="diskFreeSub">Free: 0 GB</span>
-              </div>
+              <span class="metric-sub" id="diskSub">0 / 0 B</span>
             </div>
           </div>
 
-          <!-- Section 3: Quick Server Actions -->
-          <div class="card glass-card dash-section" id="dashSecActions">
-            <div class="section-card-header">
-              <span class="card-title">Quick Actions</span>
-              <button class="card-collapse-btn" onclick="toggleSectionCollapse('dashSecActions')">&minus;</button>
-            </div>
-            <div class="quick-actions-grid card-content-body">
+          <!-- Square Quick Actions -->
+          <div class="dash-section" id="dashSecActions">
+            <div class="dash-section-label">Quick Actions</div>
+            <div class="quick-actions-grid">
               <button class="quick-act-btn" onclick="quickActionReloadWeb()" title="Reload Web Servers">
                 <span class="act-icon-wrap act-cyan">
-                  <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
                 </span>
                 <span class="act-label">Reload Web</span>
               </button>
               <button class="quick-act-btn" onclick="quickActionRestartPM2()" title="Restart PM2 Processes">
                 <span class="act-icon-wrap act-indigo">
-                  <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
                 </span>
                 <span class="act-label">Restart PM2</span>
               </button>
               <button class="quick-act-btn" onclick="quickActionFlushCache()" title="Clear Memory Buffer / Caches">
                 <span class="act-icon-wrap act-emerald">
-                  <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
                 </span>
                 <span class="act-label">Drop Cache</span>
               </button>
-              <button class="quick-act-btn" onclick="switchTab('terminal')" title="Interactive Terminal">
-                <span class="act-icon-wrap act-purple">
-                  <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-                </span>
-                <span class="act-label">Terminal</span>
-              </button>
               <button class="quick-act-btn act-danger" onclick="quickActionRebootServer()" title="Reboot Remote Server">
                 <span class="act-icon-wrap act-red">
-                  <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
                 </span>
-                <span class="act-label">Reboot Host</span>
+                <span class="act-label">Reboot</span>
               </button>
-            </div>
-          </div>
-
-          <!-- Section 4: Top Running Processes -->
-          <div class="card glass-card dash-section" id="dashSecTopProc">
-            <div class="section-card-header">
-              <div style="display:flex; align-items:center; gap:6px;">
-                <span class="card-title">Top Active Processes</span>
-                <span class="badge-count" id="topProcCount">5</span>
-              </div>
-              <button class="card-collapse-btn" onclick="toggleSectionCollapse('dashSecTopProc')">&minus;</button>
-            </div>
-            <div class="top-processes-container card-content-body" id="topProcContainer">
-              <div class="table-loading-text">Loading active processes...</div>
-            </div>
-          </div>
-
-          <!-- Section 5: Services & Daemons -->
-          <div class="card glass-card dash-section" id="dashSecServices">
-            <div class="section-card-header">
-              <div style="display:flex; align-items:center; gap:8px;">
-                <span class="card-title">Services & Daemons</span>
-                <button class="filter-pill-btn" id="btnToggleServiceFilter" onclick="toggleServicesFilter()">Running Only</button>
-              </div>
-              <button class="card-collapse-btn" onclick="toggleSectionCollapse('dashSecServices')">&minus;</button>
-            </div>
-            <div class="service-badges-grid card-content-body" id="servicesGridContainer">
-              <!-- Dynamically populated -->
-            </div>
-          </div>
-
-          <!-- Section 6: Active Listening Ports -->
-          <div class="card glass-card dash-section" id="dashSecPorts">
-            <div class="section-card-header">
-              <div style="display:flex; align-items:center; gap:6px;">
-                <span class="card-title">Listening Ports</span>
-                <span class="badge-count" id="activePortsCount">0</span>
-              </div>
-              <button class="card-collapse-btn" onclick="toggleSectionCollapse('dashSecPorts')">&minus;</button>
-            </div>
-            <div class="ports-flex card-content-body" id="portsContainer">
-              <div class="table-loading-text">Inspecting open ports...</div>
             </div>
           </div>
         </div>
@@ -675,15 +605,6 @@
             <button class="btn btn-sm btn-primary" onclick="openLoginScreen()">Manage Servers</button>
           </div>
           <p class="mono-sub" style="margin-top:4px;">Manage SSH keys, passwords, and switch active target machines.</p>
-        </div>
-
-        <!-- Dashboard Customizer -->
-        <div class="card glass-card">
-          <div class="section-card-header">
-            <span class="card-title">Dashboard Customization</span>
-            <button class="btn btn-sm btn-secondary" onclick="openDashboardCustomizerModal()">Customize UI</button>
-          </div>
-          <p class="mono-sub" style="margin-top:4px;">Toggle dashboard sections to customize your mobile workspace.</p>
         </div>
 
         <!-- Telemetry Polling Preferences -->

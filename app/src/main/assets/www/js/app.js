@@ -11,8 +11,6 @@ let appState = {
   pollingInterval: 5,
   pollingTimer: null,
   procSegment: 'pm2',
-  servicesFilterRunningOnly: true,
-  hiddenSections: {},
   currentPath: null,
   serverMetrics: {
     hostname: '—',
@@ -22,18 +20,13 @@ let appState = {
     cpu: 0,
     cpuCores: 1,
     ram: 0,
-    ramUsed: '0 MB',
-    ramTotal: '0 MB',
-    ramAvail: '0 MB',
+    ramUsed: '0 M',
+    ramTotal: '0 M',
     disk: 0,
-    diskUsed: '0 GB',
-    diskTotal: '0 GB',
-    diskFree: '0 GB',
-    loadAvg: '0.00, 0.00, 0.00'
+    diskUsed: '0 G',
+    diskTotal: '0 G',
+    loadAvg: '0.00'
   },
-  services: {},
-  topProcesses: [],
-  listeningPorts: [],
   files: [],
   projects: [],
   pm2: [],
@@ -1084,14 +1077,7 @@ async function loadRealServerData() {
       `df -Pk / | tail -n 1`,
       `nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1`,
       `echo "===MEMCPU==="`,
-      `if [ "$(uname -s)" = "Darwin" ]; then sysctl -n hw.memsize; vm_stat; ps -A -o %cpu | awk 'NR>1{s+=$1} END{printf "MAC_CPU:%.2f\\n", s}'; else free -b 2>/dev/null | grep '^Mem:'; awk '/^cpu /{u=$2+$4; t=$2+$4+$5; if(t>0) printf "CPU_PCT:%.1f\\n", (u*100)/t}' /proc/stat 2>/dev/null || top -bn1 2>/dev/null | grep -i 'Cpu(s)'; fi`,
-      `echo "===PROC==="`,
-      `(ps -eo pid,pcpu,pmem,comm --sort=-pcpu 2>/dev/null || ps -eo pid,pcpu,pmem,comm -r 2>/dev/null) | head -n 6`,
-      `echo "===SRV==="`,
-      `for s in docker nginx mongod redis postgres mysql sshd; do (systemctl is-active "$s" 2>/dev/null | grep -qx active || pgrep -x "$s" >/dev/null 2>&1) && echo "$s:active" || echo "$s:inactive"; done`,
-      `command -v pm2 >/dev/null 2>&1 && echo "pm2:active" || echo "pm2:inactive"`,
-      `echo "===PORTS==="`,
-      `(ss -tuln 2>/dev/null || lsof -iTCP -sTCP:LISTEN -n -P 2>/dev/null || netstat -an 2>/dev/null | grep LISTEN) | head -n 25`
+      `if [ "$(uname -s)" = "Darwin" ]; then sysctl -n hw.memsize; vm_stat; ps -A -o %cpu | awk 'NR>1{s+=$1} END{printf "MAC_CPU:%.2f\\n", s}'; else free -b 2>/dev/null | grep '^Mem:'; awk '/^cpu /{u=$2+$4; t=$2+$4+$5; if(t>0) printf "CPU_PCT:%.1f\\n", (u*100)/t}' /proc/stat 2>/dev/null || top -bn1 2>/dev/null | grep -i 'Cpu(s)'; fi`
     ].join('; ');
 
     const res = await runSSHCommand(telemetryCmd);
@@ -1111,16 +1097,17 @@ async function loadRealServerData() {
     }
 
     let uptimeStr = 'Up';
-    let loadAvgStr = '0.00, 0.00, 0.00';
+    let loadAvgStr = '0.00';
     const uptimeLine = lines.find(l => l.includes('load average') || l.includes('load averages') || l.includes(' up '));
     if (uptimeLine) {
       const loadMatch = uptimeLine.match(/load averages?:\s*(.+)$/i);
       if (loadMatch) {
-        loadAvgStr = loadMatch[1].trim();
+        loadAvgStr = loadMatch[1].trim().split(/[\s,]+/)[0] || '0.00';
         uptimeStr = uptimeLine.slice(0, loadMatch.index).replace(/,\s*$/, '').trim();
       } else {
         uptimeStr = uptimeLine;
       }
+      uptimeStr = uptimeStr.replace(/^\d{1,2}:\d{2}(?::\d{2})?\s+/, '').replace(/,\s*\d+\s+users?$/i, '').trim() || 'Up';
     }
 
     const lastLine = lines[lines.length - 1] || '';
@@ -1200,48 +1187,15 @@ async function loadRealServerData() {
       cpu: cpuPct,
       cpuCores,
       ram: ramPct,
-      ramUsed: formatBytes(ramUsedVal),
-      ramTotal: formatBytes(ramTotalVal),
-      ramAvail: formatBytes(ramAvailVal),
+      ramUsed: formatCompactBytes(ramUsedVal),
+      ramTotal: formatCompactBytes(ramTotalVal),
       disk: diskPct,
-      diskUsed: formatBytes(diskUsedVal),
-      diskTotal: formatBytes(diskTotalVal),
-      diskFree: formatBytes(diskFreeVal),
+      diskUsed: formatCompactBytes(diskUsedVal),
+      diskTotal: formatCompactBytes(diskTotalVal),
       loadAvg: loadAvgStr
     };
 
-    const procLines = (sections.PROC || []).map(l => l.trim()).filter(Boolean);
-    appState.topProcesses = procLines.slice(1, 6).map(l => {
-      const parts = l.split(/\s+/);
-      return {
-        pid: parts[0] || '',
-        cpu: parts[1] || '0.0',
-        mem: parts[2] || '0.0',
-        name: parts.slice(3).join(' ') || 'proc'
-      };
-    });
-
-    const servicesMap = {};
-    (sections.SRV || []).map(l => l.trim()).filter(Boolean).forEach(line => {
-      const [k, v] = line.split(':');
-      if (k) servicesMap[k] = v === 'active';
-    });
-    appState.services = servicesMap;
-
-    const portSet = new Set();
-    (sections.PORTS || []).forEach(line => {
-      if (!/LISTEN|tcp|udp/i.test(line)) return;
-      const matches = line.match(/:(\d{2,5})\b/g);
-      if (matches) {
-        matches.forEach(m => {
-          const p = m.slice(1);
-          if (parseInt(p, 10) > 0 && parseInt(p, 10) <= 65535) portSet.add(p);
-        });
-      }
-    });
-    appState.listeningPorts = Array.from(portSet).sort((a, b) => Number(a) - Number(b)).slice(0, 16);
     appState.lastDashboardFetch = Date.now();
-
     renderDashboard();
   })();
 
@@ -1260,14 +1214,16 @@ function formatBytes(bytes) {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
 }
 
-// 1. Dashboard
-function setHtmlIfChanged(el, html) {
-  if (el && el._lastHtml !== html) {
-    el._lastHtml = html;
-    el.innerHTML = html;
-  }
+function formatCompactBytes(bytes) {
+  if (!bytes || bytes <= 0) return '0B';
+  const k = 1024;
+  const sizes = ['B', 'K', 'M', 'G', 'T'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  const val = bytes / Math.pow(k, i);
+  return (val >= 10 ? Math.round(val) : parseFloat(val.toFixed(1))) + sizes[i];
 }
 
+// 1. Dashboard
 function renderDashboard() {
   const m = appState.serverMetrics;
   const setText = (id, text) => {
@@ -1301,115 +1257,17 @@ function renderDashboard() {
   setText('cpuVal', `${m.cpu.toFixed(1)}%`);
   setWidth('cpuBar', m.cpu);
   setLevelClass('cpuVal', m.cpu);
-  setText('loadAvg', `Load: ${m.loadAvg}`);
-  setText('cpuCores', `${m.cpuCores || 1} Core${(m.cpuCores || 1) > 1 ? 's' : ''}`);
+  setText('cpuCores', `${m.cpuCores || 1}c · ${m.loadAvg || '0.00'}`);
 
   setText('ramVal', `${m.ram.toFixed(1)}%`);
   setWidth('ramBar', m.ram);
   setLevelClass('ramVal', m.ram);
   setText('ramSub', `${m.ramUsed} / ${m.ramTotal}`);
-  setText('ramAvailSub', `Avail: ${m.ramAvail || '0 B'}`);
 
   setText('diskVal', `${m.disk.toFixed(1)}%`);
   setWidth('diskBar', m.disk);
   setLevelClass('diskVal', m.disk);
   setText('diskSub', `${m.diskUsed} / ${m.diskTotal}`);
-  setText('diskFreeSub', `Free: ${m.diskFree || '0 B'}`);
-
-  // Top Processes
-  const topContainer = document.getElementById('topProcContainer');
-  const topCountEl = document.getElementById('topProcCount');
-  if (topCountEl) topCountEl.textContent = String(appState.topProcesses.length);
-  if (topContainer) {
-    const topHtml = appState.topProcesses.length === 0
-      ? `<div class="table-loading-text">No process telemetry available</div>`
-      : appState.topProcesses.map(p => `
-        <div class="top-proc-row">
-          <span class="top-proc-name">${escapeHtml(p.name)}</span>
-          <span class="top-proc-stats">PID ${escapeHtml(p.pid)} • CPU ${escapeHtml(p.cpu)}% • MEM ${escapeHtml(p.mem)}%</span>
-        </div>
-      `).join('');
-    setHtmlIfChanged(topContainer, topHtml);
-  }
-
-  // Services Grid
-  renderServicesGrid();
-
-  // Listening Ports
-  const portsContainer = document.getElementById('portsContainer');
-  const portsCount = document.getElementById('activePortsCount');
-  if (portsCount) portsCount.textContent = String(appState.listeningPorts.length);
-  if (portsContainer) {
-    const portsHtml = appState.listeningPorts.length === 0
-      ? `<div class="table-loading-text">No open listening ports detected</div>`
-      : appState.listeningPorts.map(p => `<span class="port-tag">:${escapeHtml(p)}</span>`).join('');
-    setHtmlIfChanged(portsContainer, portsHtml);
-  }
-}
-
-function renderServicesGrid() {
-  const container = document.getElementById('servicesGridContainer');
-  if (!container) return;
-  const entries = Object.entries(appState.services || {});
-  const visible = appState.servicesFilterRunningOnly ? entries.filter(([, active]) => active) : entries;
-  const html = visible.length === 0
-    ? `<div class="table-loading-text">${appState.servicesFilterRunningOnly ? 'No tracked daemons active' : 'No services detected'}</div>`
-    : visible.map(([name, active]) => `
-      <div class="service-chip ${active ? 'active' : 'inactive'}">
-        <span class="status-dot"></span>
-        <span class="srv-name">${escapeHtml(name.toUpperCase())}</span>
-        <span class="srv-state">${active ? 'RUNNING' : 'STOPPED'}</span>
-      </div>
-    `).join('');
-  setHtmlIfChanged(container, html);
-}
-
-function toggleServicesFilter() {
-  appState.servicesFilterRunningOnly = !appState.servicesFilterRunningOnly;
-  const btn = document.getElementById('btnToggleServiceFilter');
-  if (btn) {
-    btn.innerText = appState.servicesFilterRunningOnly ? 'Running Only' : 'Show All';
-    btn.classList.toggle('active', appState.servicesFilterRunningOnly);
-  }
-  renderServicesGrid();
-}
-
-function toggleSectionCollapse(secId) {
-  const sec = document.getElementById(secId);
-  if (!sec) return;
-  sec.classList.toggle('collapsed');
-  const btn = sec.querySelector('.card-collapse-btn');
-  if (btn) btn.innerHTML = sec.classList.contains('collapsed') ? '+' : '&minus;';
-}
-
-function openDashboardCustomizerModal() {
-  const sections = [
-    { id: 'dashSecBanner', label: 'System Overview' },
-    { id: 'dashSecGauges', label: 'CPU / RAM / Disk Gauges' },
-    { id: 'dashSecActions', label: 'Quick Actions' },
-    { id: 'dashSecTopProc', label: 'Top Active Processes' },
-    { id: 'dashSecServices', label: 'Services & Daemons' },
-    { id: 'dashSecPorts', label: 'Listening Ports' }
-  ];
-  const rows = sections.map(s => {
-    const hidden = !!appState.hiddenSections[s.id];
-    return `
-      <div class="pref-row">
-        <span>${s.label}</span>
-        <label class="toggle-switch">
-          <input type="checkbox" ${!hidden ? 'checked' : ''} onchange="toggleDashboardSection('${s.id}', this.checked)">
-          <span class="slider"></span>
-        </label>
-      </div>
-    `;
-  }).join('');
-  openModal('Customize Dashboard', rows);
-}
-
-function toggleDashboardSection(secId, visible) {
-  appState.hiddenSections[secId] = !visible;
-  const el = document.getElementById(secId);
-  if (el) el.style.display = visible ? '' : 'none';
 }
 
 async function quickActionReloadWeb() {
