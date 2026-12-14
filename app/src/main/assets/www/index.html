@@ -26,7 +26,7 @@
             </div>
           </div>
           <div class="login-header-actions">
-            <button type="button" class="btn-header-action" onclick="triggerImportServers()" title="Import servers JSON">
+            <button type="button" class="btn-header-action" onclick="triggerImportServers()" title="Import Mac Backup (.vault) or JSON">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                 <polyline points="7 10 12 15 17 10"></polyline>
@@ -34,7 +34,7 @@
               </svg>
               <span>Import</span>
             </button>
-            <input type="file" id="importServersJsonInput" accept=".json" style="display:none;" onchange="handleImportServersJson(event)">
+            <input type="file" id="importServersJsonInput" accept=".vault,.serverctl-backup,.json,application/octet-stream,application/json,*/*" style="display:none;" onchange="handleImportBackupFile(event)">
             <button type="button" class="btn-header-action" onclick="exportServersToJson()" title="Export servers JSON">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -47,40 +47,56 @@
           </div>
         </div>
 
-        <!-- Login Mobile Segmented Tabs -->
+        <!-- Login Top Segmented Tabs -->
         <div class="login-segmented-control">
-          <button type="button" class="login-seg-btn active" id="segSavedLogins" onclick="switchLoginSegment('saved')">Saved Servers</button>
-          <button type="button" class="login-seg-btn" id="segNewConnect" onclick="switchLoginSegment('form')">+ SSH Connect</button>
+          <button type="button" class="login-seg-btn active" id="segSavedLogins" onclick="switchLoginSegment('saved')">
+            <span>Saved Servers</span>
+            <span class="saved-count-pill" id="savedServersCount">0</span>
+          </button>
+          <button type="button" class="login-seg-btn" id="segNewConnect" onclick="openNewConnectionForm()">+ New Connection</button>
+        </div>
+
+        <!-- Shared Error Banner with COPY ERROR Button -->
+        <div id="loginErrorBanner" class="error-banner login-error-banner" style="display: none;">
+          <div class="error-banner-content">
+            <svg class="error-banner-icon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+              <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/>
+            </svg>
+            <div class="error-banner-text font-mono" id="loginErrorText"></div>
+          </div>
+          <div class="error-banner-actions">
+            <button type="button" class="btn-copy-error" id="btnCopyLoginError" onclick="copyLoginError()">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+              </svg>
+              <span id="btnCopyLoginErrorText">Copy Error</span>
+            </button>
+            <button type="button" class="btn-close-error" onclick="hideLoginError()" title="Dismiss">&times;</button>
+          </div>
         </div>
 
         <!-- Login Panel Body -->
         <div class="login-body-layout">
-          <!-- Left Column: Saved Logins -->
+          <!-- Saved Servers List (Default View) -->
           <div class="saved-servers-column" id="colSavedLogins">
-            <div class="column-header">
-              <div class="saved-header-left">
-                <span>Saved Servers</span>
-                <span class="saved-count-pill" id="savedServersCount">0</span>
-              </div>
-              <button type="button" class="btn-text-cyan" onclick="prepareNewServerForm()">+ New</button>
-            </div>
-            <div class="saved-search-box">
+            <div class="saved-search-box" id="savedSearchBox">
               <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
                 <circle cx="11" cy="11" r="8"></circle>
                 <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
               </svg>
-              <input type="text" id="savedServerFilter" placeholder="Filter servers..." oninput="filterSavedServers(this.value)">
+              <input type="text" id="savedServerFilter" placeholder="Filter saved servers..." oninput="filterSavedServers(this.value)">
             </div>
             <div class="saved-servers-list" id="savedServersContainer">
               <!-- Rendered via JS -->
             </div>
           </div>
 
-          <!-- Right Column: SSH Connect Form -->
+          <!-- New Connection Form (Only shown when clicking + New Connection) -->
           <div class="ssh-form-column" id="colSSHForm">
             <div class="form-column-header">
               <div class="form-title-row">
-                <h3>SSH Connect</h3>
+                <h3>New Connection</h3>
                 <span class="connect-sub-badge">v1.0.0</span>
               </div>
               <div class="ssh-command-preview-card">
@@ -245,26 +261,6 @@
                 </label>
               </div>
 
-              <!-- Error Banner with COPY ERROR Button -->
-              <div id="loginErrorBanner" class="error-banner" style="display: none;">
-                <div class="error-banner-content">
-                  <svg class="error-banner-icon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-                    <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/>
-                  </svg>
-                  <div class="error-banner-text font-mono" id="loginErrorText"></div>
-                </div>
-                <div class="error-banner-actions">
-                  <button type="button" class="btn-copy-error" id="btnCopyLoginError" onclick="copyLoginError()">
-                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
-                      <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                    </svg>
-                    <span id="btnCopyLoginErrorText">Copy Error</span>
-                  </button>
-                  <button type="button" class="btn-close-error" onclick="hideLoginError()" title="Dismiss">&times;</button>
-                </div>
-              </div>
-
               <button type="submit" class="btn btn-primary btn-block btn-lg" id="btnConnectSubmit">
                 <svg id="btnConnectLockIcon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
                   <path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/>
@@ -331,6 +327,10 @@
           <button class="btn btn-primary btn-lg btn-block" onclick="openLoginScreen()" style="max-width: 320px; margin: 18px auto 8px;">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M5 12h14"/></svg>
             Connect to Server
+          </button>
+          <button type="button" class="btn btn-secondary btn-block" onclick="triggerImportServers()" style="max-width: 320px; margin: 0 auto 8px;">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            Import Mac Backup (.vault / .json)
           </button>
           
           <div class="disco-saved-section" id="discoSavedSection" style="display: none;">
@@ -602,9 +602,12 @@
         <div class="card glass-card">
           <div class="section-card-header">
             <span class="card-title">Server Profiles</span>
-            <button class="btn btn-sm btn-primary" onclick="openLoginScreen()">Manage Servers</button>
+            <div class="btn-group">
+              <button class="btn btn-sm btn-secondary" onclick="triggerImportServers()">Import Backup</button>
+              <button class="btn btn-sm btn-primary" onclick="openLoginScreen()">Manage Servers</button>
+            </div>
           </div>
-          <p class="mono-sub" style="margin-top:4px;">Manage SSH keys, passwords, and switch active target machines.</p>
+          <p class="mono-sub" style="margin-top:4px;">Import .vault backups from Mac ServerCTL, manage SSH keys, and switch target machines.</p>
         </div>
 
         <!-- Telemetry Polling Preferences -->

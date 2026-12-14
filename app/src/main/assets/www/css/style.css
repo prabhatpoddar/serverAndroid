@@ -117,7 +117,7 @@ body {
   border: 1px solid rgba(255, 255, 255, 0.11);
   border-radius: var(--radius-lg);
   width: 100%;
-  max-width: 890px;
+  max-width: 540px;
   box-shadow:
     0 28px 70px rgba(0, 0, 0, 0.78),
     0 0 0 1px rgba(255, 255, 255, 0.05),
@@ -125,7 +125,7 @@ body {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  max-height: 94vh;
+  max-height: 92vh;
   animation: modalPanelIn 0.34s var(--ease-spring) forwards;
 }
 
@@ -232,17 +232,16 @@ body {
   color: white;
 }
 
-/* Mobile Segmented Control */
+/* Top Segmented Control */
 .login-segmented-control {
   display: flex;
-  background: rgba(15, 23, 42, 0.8);
+  gap: 4px;
+  background: rgba(15, 23, 42, 0.85);
   padding: 4px;
-  margin: 10px 14px 0;
+  margin: 12px 14px 0;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-color);
-}
-@media (min-width: 680px) {
-  .login-segmented-control { display: none; }
+  flex-shrink: 0;
 }
 
 .login-seg-btn {
@@ -250,11 +249,15 @@ body {
   border: none;
   background: transparent;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 700;
-  padding: 8px;
+  padding: 9px 10px;
   border-radius: 6px;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   transition: all 0.15s ease;
 }
 .login-seg-btn.active {
@@ -262,31 +265,40 @@ body {
   color: white;
   box-shadow: 0 2px 8px rgba(99, 102, 241, 0.35);
 }
+.login-seg-btn.active .saved-count-pill {
+  background: rgba(255, 255, 255, 0.22);
+  color: white;
+}
 
-/* Login Body Layout */
+.login-error-banner {
+  margin: 10px 14px 0;
+  margin-bottom: 0;
+  flex-shrink: 0;
+}
+
+/* Login Body Layout (Single-panel switcher across all screen sizes) */
 .login-body-layout {
   display: flex;
+  flex-direction: column;
   flex: 1;
-  min-height: 520px;
+  min-height: 0;
   overflow: hidden;
 }
 
-@media (max-width: 679px) {
-  .login-body-layout { flex-direction: column; min-height: auto; }
-  .saved-servers-column { width: 100% !important; border-right: none !important; max-height: 500px; }
-  .ssh-form-column { width: 100% !important; display: none; }
-  .login-body-layout.show-form .saved-servers-column { display: none; }
-  .login-body-layout.show-form .ssh-form-column { display: block !important; }
-}
-
-/* Saved Servers Left Column */
+/* Saved Servers List View */
 .saved-servers-column {
-  width: 320px;
-  border-right: 1px solid var(--border-color);
-  background: rgba(15, 23, 42, 0.45);
+  width: 100%;
+  background: rgba(15, 23, 42, 0.35);
   display: flex;
   flex-direction: column;
-  flex-shrink: 0;
+  flex: 1;
+  min-height: 220px;
+  max-height: 62vh;
+  overflow: hidden;
+}
+
+.login-body-layout.show-form .saved-servers-column {
+  display: none;
 }
 
 .column-header {
@@ -389,6 +401,30 @@ body {
   border-color: rgba(99, 102, 241, 0.65);
   box-shadow: 0 0 0 1px rgba(99, 102, 241, 0.25);
 }
+.saved-server-item.connecting {
+  background: rgba(6, 182, 212, 0.12);
+  border-color: rgba(6, 182, 212, 0.55);
+  pointer-events: none;
+}
+
+.saved-connecting-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-cyan);
+}
+
+.saved-active-pill {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--accent-success);
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.32);
+  padding: 2px 7px;
+  border-radius: 999px;
+}
 
 .saved-server-main {
   display: flex;
@@ -482,20 +518,22 @@ body {
   border: none;
   color: var(--text-muted);
   cursor: pointer;
-  padding: 4px;
-  border-radius: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
-  opacity: 0.6;
-  transition: opacity 0.15s ease, color 0.15s ease;
+  font-size: 15px;
+  line-height: 1;
+  opacity: 0.72;
+  transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
 }
 .saved-server-item:hover .btn-delete-server {
   opacity: 1;
 }
 .btn-delete-server:hover {
   color: var(--accent-danger);
+  background: rgba(239, 68, 68, 0.12);
 }
 
 /* Empty Saved Servers State */
@@ -530,11 +568,17 @@ body {
   line-height: 1.4;
 }
 
-/* SSH Form Right Column */
+/* New Connection Form View (hidden until user clicks + New Connection) */
 .ssh-form-column {
+  display: none;
+  width: 100%;
   flex: 1;
-  padding: 20px 24px;
+  min-height: 0;
+  padding: 18px 20px;
   overflow-y: auto;
+}
+.login-body-layout.show-form .ssh-form-column {
+  display: block;
 }
 
 .form-column-header {
@@ -1820,4 +1864,135 @@ input:checked + .slider:before { transform: translateX(20px); }
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* ==========================================================================
+   VAULT BACKUP IMPORT MODALS & EMPTY-STATE IMPORT CTA
+   ========================================================================== */
+.saved-empty-actions {
+  margin-top: 14px;
+  display: flex;
+  justify-content: center;
+}
+.vault-summary-banner {
+  background: rgba(6, 182, 212, 0.08);
+  border: 1px solid rgba(6, 182, 212, 0.28);
+  border-radius: var(--radius-sm);
+  padding: 11px 13px;
+  margin-bottom: 12px;
+}
+.vault-summary-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #f8fafc;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.vault-summary-meta {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+.vault-preview-list {
+  max-height: 240px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 12px;
+}
+.vault-preview-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 9px 11px;
+}
+.vault-preview-main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+.vault-preview-text {
+  min-width: 0;
+}
+.vault-preview-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #f1f5f9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vault-preview-host {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-code);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vault-preview-badges {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.vault-badge {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  background: rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}
+.vault-badge-key {
+  background: rgba(6, 182, 212, 0.14);
+  color: #67e8f9;
+  border-color: rgba(6, 182, 212, 0.3);
+}
+.vault-badge-sudo {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.3);
+}
+.vault-mode-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.vault-mode-option {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid var(--border-color);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.vault-mode-option input[type="radio"] {
+  accent-color: var(--accent-cyan);
+}
+.vault-error-box {
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  font-size: 12px;
+  margin-bottom: 10px;
 }

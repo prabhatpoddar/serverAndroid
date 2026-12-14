@@ -3,9 +3,12 @@ package com.spacetotech.serverctl;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Intent;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
+import android.util.Base64;
 import android.view.View;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -42,10 +45,17 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends AppCompatActivity {
 
+    private static final int MAX_BACKUP_BYTES = 25 * 1024 * 1024;
+
     private WebView webView;
     private SSHBridge sshBridge;
+    private BackupBridge backupBridge;
     private ValueCallback<Uri[]> filePathCallback;
     private ActivityResultLauncher<Intent> fileChooserLauncher;
+    private final Object pendingBackupLock = new Object();
+    private String pendingBackupBase64;
+    private String pendingBackupFileName;
+    private boolean webPageLoaded = false;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -100,7 +110,17 @@ public class MainActivity extends AppCompatActivity {
         sshBridge = new SSHBridge(webView);
         webView.addJavascriptInterface(sshBridge, "AndroidSSH");
 
-        webView.setWebViewClient(new WebViewClient());
+        backupBridge = new BackupBridge();
+        webView.addJavascriptInterface(backupBridge, "AndroidBackup");
+
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                webPageLoaded = true;
+                notifyExternalBackupIfPending();
+            }
+        });
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams fileChooserParams) {
@@ -142,7 +162,151 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
+        handleIncomingIntent(getIntent());
         webView.loadUrl("file:///android_asset/www/index.html");
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncomingIntent(intent);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void handleIncomingIntent(Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        String action = intent.getAction();
+        Uri uri = null;
+        if (Intent.ACTION_VIEW.equals(action)) {
+            uri = intent.getData();
+        } else if (Intent.ACTION_SEND.equals(action)) {
+            uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+        }
+        if (uri == null) {
+            return;
+        }
+
+        final Uri targetUri = uri;
+        new Thread(() -> {
+            try {
+                byte[] bytes = readUriBytes(targetUri, MAX_BACKUP_BYTES);
+                if (bytes == null || bytes.length == 0) {
+                    return;
+                }
+                String fileName = resolveUriFileName(targetUri);
+                String encoded = Base64.encodeToString(bytes, Base64.NO_WRAP);
+                synchronized (pendingBackupLock) {
+                    pendingBackupBase64 = encoded;
+                    pendingBackupFileName = fileName;
+                }
+                notifyExternalBackupIfPending();
+            } catch (Exception ignored) {
+            }
+        }).start();
+    }
+
+    private void notifyExternalBackupIfPending() {
+        boolean hasPending;
+        synchronized (pendingBackupLock) {
+            hasPending = pendingBackupBase64 != null && !pendingBackupBase64.isEmpty();
+        }
+        if (hasPending && webPageLoaded && webView != null) {
+            webView.post(() -> webView.evaluateJavascript(
+                    "window.__onExternalBackupReady && window.__onExternalBackupReady();",
+                    null
+            ));
+        }
+    }
+
+    private byte[] readUriBytes(Uri uri, int maxBytes) throws Exception {
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+            if (is == null) {
+                return null;
+            }
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            byte[] chunk = new byte[8192];
+            int total = 0;
+            int read;
+            while ((read = is.read(chunk)) != -1) {
+                total += read;
+                if (total > maxBytes) {
+                    throw new IllegalStateException("Backup file exceeds maximum supported size");
+                }
+                buffer.write(chunk, 0, read);
+            }
+            return buffer.toByteArray();
+        }
+    }
+
+    private String resolveUriFileName(Uri uri) {
+        String name = null;
+        if ("content".equalsIgnoreCase(uri.getScheme())) {
+            try (Cursor cursor = getContentResolver().query(
+                    uri,
+                    new String[]{OpenableColumns.DISPLAY_NAME},
+                    null,
+                    null,
+                    null
+            )) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    if (idx >= 0) {
+                        name = cursor.getString(idx);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (name == null || name.trim().isEmpty()) {
+            name = uri.getLastPathSegment();
+        }
+        if (name == null || name.trim().isEmpty()) {
+            return "ServerCTL_Backup.vault";
+        }
+        return name.trim();
+    }
+
+    public class BackupBridge {
+        @JavascriptInterface
+        public String parseBackupBase64(String base64Data, String password) {
+            try {
+                String clean = base64Data != null ? base64Data.trim() : "";
+                if (clean.isEmpty()) {
+                    return "{\"success\":false,\"errorCode\":\"EMPTY_FILE\",\"error\":\"No backup data provided.\"}";
+                }
+                byte[] bytes = Base64.decode(clean, Base64.DEFAULT);
+                return VaultBackupHelper.parseBackupToJson(bytes, password);
+            } catch (IllegalArgumentException e) {
+                return "{\"success\":false,\"errorCode\":\"DECODE_ERROR\",\"error\":\"Failed to decode backup file bytes.\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public String consumePendingExternalBackup() {
+            JSONObject res = new JSONObject();
+            try {
+                String b64;
+                String fname;
+                synchronized (pendingBackupLock) {
+                    b64 = pendingBackupBase64;
+                    fname = pendingBackupFileName;
+                    pendingBackupBase64 = null;
+                    pendingBackupFileName = null;
+                }
+                if (b64 != null && !b64.isEmpty()) {
+                    res.put("hasPending", true);
+                    res.put("base64", b64);
+                    res.put("fileName", fname != null ? fname : "ServerCTL_Backup.vault");
+                } else {
+                    res.put("hasPending", false);
+                }
+            } catch (Exception ignored) {
+            }
+            return res.toString();
+        }
     }
 
     @Override

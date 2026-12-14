@@ -17,11 +17,39 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- Open .vault and .serverctl-backup files directly from Files / Downloads / Cloud -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.vault" />
+                <data android:pathPattern=".*\\..*\\.vault" />
+                <data android:pathPattern=".*\\..*\\..*\\.vault" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.vault" />
+                <data android:pathPattern=".*\\.serverctl-backup" />
+                <data android:pathPattern=".*\\..*\\.serverctl-backup" />
+                <data android:pathPattern=".*\\..*\\..*\\.serverctl-backup" />
+            </intent-filter>
+
+            <!-- Receive .vault / .json files via Android Share sheet (WhatsApp, Drive, Files) -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
     </application>

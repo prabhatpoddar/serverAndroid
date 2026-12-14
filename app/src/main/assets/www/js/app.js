@@ -71,13 +71,15 @@ document.addEventListener('DOMContentLoaded', () => {
   renderSavedServersList();
   renderDisconnectedSavedList();
 
-  if (appState.savedServers.length > 0) {
-    applyServerToForm(appState.savedServers[0]);
-  } else {
-    prepareNewServerForm();
-  }
+  resetNewServerFormFields();
+  switchLoginSegment('saved');
   updateSSHCommandPreview();
+  checkPendingExternalBackup();
 });
+
+window.__onExternalBackupReady = function() {
+  checkPendingExternalBackup();
+};
 
 // Load / Save Persistent Storage
 function loadSavedServers() {
@@ -139,6 +141,7 @@ function openLoginScreen() {
     modal.classList.remove('closing');
     modal.style.display = 'flex';
   }
+  switchLoginSegment('saved');
   renderColorSwatches();
   renderSavedServersList();
   updateSSHCommandPreview();
@@ -177,6 +180,11 @@ function switchLoginSegment(seg) {
       layout.classList.remove('show-form');
     }
   }
+}
+
+function openNewConnectionForm() {
+  resetNewServerFormFields();
+  switchLoginSegment('form');
 }
 
 // Color Swatch Selection
@@ -345,13 +353,16 @@ function filterSavedServers(query) {
 function renderSavedServersList(filter = '') {
   const container = document.getElementById('savedServersContainer');
   const countEl = document.getElementById('savedServersCount');
-  if (countEl) countEl.innerText = (appState.savedServers || []).length;
+  const searchBox = document.getElementById('savedSearchBox');
+  const allServers = appState.savedServers || [];
+  if (countEl) countEl.innerText = allServers.length;
+  if (searchBox) searchBox.style.display = allServers.length > 0 ? 'flex' : 'none';
   if (!container) return;
-  
-  let list = appState.savedServers || [];
+
+  let list = allServers;
   if (filter && filter.trim()) {
     const q = filter.trim().toLowerCase();
-    list = list.filter(s => 
+    list = list.filter(s =>
       (s.name && s.name.toLowerCase().includes(q)) ||
       (s.host && s.host.toLowerCase().includes(q)) ||
       (s.user && s.user.toLowerCase().includes(q))
@@ -369,8 +380,14 @@ function renderSavedServersList(filter = '') {
             <line x1="6" y1="18" x2="6.01" y2="18"></line>
           </svg>
         </div>
-        <div class="saved-empty-title">${filter ? 'No matching servers' : 'No saved logins yet'}</div>
-        <div class="saved-empty-desc">${filter ? 'Try a different filter keyword.' : 'Connect once and your server will appear here.'}</div>
+        <div class="saved-empty-title">${filter ? 'No matching servers' : 'No saved servers yet'}</div>
+        <div class="saved-empty-desc">${filter ? 'Try a different filter keyword.' : 'Tap + New Connection or import a Mac ServerCTL .vault backup.'}</div>
+        ${filter ? '' : `
+          <div class="saved-empty-actions" style="gap: 8px; flex-wrap: wrap;">
+            <button type="button" class="btn btn-primary btn-sm" onclick="openNewConnectionForm()">+ New Connection</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="triggerImportServers()">Import .vault / .json</button>
+          </div>
+        `}
       </div>
     `;
     return;
@@ -378,10 +395,11 @@ function renderSavedServersList(filter = '') {
 
   let html = '';
   list.forEach(s => {
-    const isActive = appState.activeServer && appState.activeServer.id === s.id;
+    const isActive = appState.isConnected && appState.activeServer && appState.activeServer.id === s.id;
+    const isConnecting = window._connecting && window._connectingServerId === s.id;
     const sc = getColorObj(s.color);
     const accentColor = sc.id !== 'slate' ? sc.hex : 'var(--accent-cyan)';
-    
+
     // Auth icon
     let iconSvg = '';
     if (s.useSudo) {
@@ -398,8 +416,12 @@ function renderSavedServersList(filter = '') {
       </span>
     ` : '';
 
+    const statusHtml = isConnecting
+      ? `<span class="saved-connecting-pill"><span class="spinner" style="width:12px;height:12px;"></span>Connecting...</span>`
+      : (isActive ? `<span class="saved-active-pill">Connected</span>` : '');
+
     html += `
-      <div class="saved-server-item ${isActive ? 'active' : ''}" style="border-left: 3px solid ${sc.hex};" onclick="selectSavedServer('${s.id}')">
+      <div class="saved-server-item ${isActive ? 'active' : ''} ${isConnecting ? 'connecting' : ''}" style="border-left: 3px solid ${sc.hex};" onclick="connectSavedServer('${s.id}')">
         <div class="saved-server-main">
           <div class="saved-server-icon-badge" style="color: ${accentColor};">
             ${iconSvg}
@@ -409,15 +431,10 @@ function renderSavedServersList(filter = '') {
               <span class="item-server-name">${escapeHtml(s.name || s.host)}</span>
               ${envBadgeHtml}
             </div>
-            <div class="item-server-host">${escapeHtml(s.user)}@${escapeHtml(s.host)}:${s.port || 22}</div>
           </div>
         </div>
         <div class="saved-server-actions" onclick="event.stopPropagation()">
-          <button type="button" class="btn-quick-connect" style="color: ${accentColor};" onclick="connectSavedServer('${s.id}')" title="Connect to server">
-            <svg viewBox="0 0 24 24" fill="currentColor">
-              <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 14.5v-9l6 4.5-6 4.5z"/>
-            </svg>
-          </button>
+          ${statusHtml}
           <button type="button" class="btn-delete-server" onclick="deleteSavedServer('${s.id}')" title="Remove server">&times;</button>
         </div>
       </div>
@@ -426,58 +443,35 @@ function renderSavedServersList(filter = '') {
   container.innerHTML = html;
 }
 
-function selectSavedServer(id) {
-  const s = appState.savedServers.find(x => x.id === id);
-  if (s) {
-    applyServerToForm(s);
-    if (window.innerWidth < 680) switchLoginSegment('form');
-  }
-}
-
-function applyServerToForm(s) {
-  document.getElementById('opsName').value = s.name || '';
-  document.getElementById('opsHost').value = s.host || '';
-  document.getElementById('opsPort').value = s.port || 22;
-  document.getElementById('opsUser').value = s.user || '';
-  selectServerColor(s.color || 'slate');
-  setOpsAuthMethod(s.authType || 'password');
-  document.getElementById('opsPassword').value = s.password || '';
-  
-  const keyEl = document.getElementById('opsKeyText');
-  if (keyEl) keyEl.value = s.keyText || '';
-  const passEl = document.getElementById('opsKeyPassphrase');
-  if (passEl) passEl.value = s.keyPassphrase || '';
-  updatePemFileStatus(s.keyFileName || (s.keyText ? 'Custom PEM Key' : ''));
-  window._selectedPemFileName = s.keyFileName || null;
-
-  document.getElementById('opsSudoToggle').checked = !!s.useSudo;
-  const sudoPassEl = document.getElementById('opsSudoPassword');
-  if (sudoPassEl) sudoPassEl.value = s.sudoPassword || '';
-  toggleSudoPasswordInput();
-
-  updateSSHCommandPreview();
-  hideLoginError();
-}
-
-function prepareNewServerForm() {
-  document.getElementById('opsConnectForm').reset();
-  document.getElementById('opsPort').value = 22;
-  document.getElementById('opsName').value = '';
-  document.getElementById('opsHost').value = '';
-  document.getElementById('opsUser').value = '';
-  document.getElementById('opsPassword').value = '';
+function resetNewServerFormFields() {
+  const form = document.getElementById('opsConnectForm');
+  if (form) form.reset();
+  const portEl = document.getElementById('opsPort');
+  if (portEl) portEl.value = 22;
+  const nameEl = document.getElementById('opsName');
+  if (nameEl) nameEl.value = '';
+  const hostEl = document.getElementById('opsHost');
+  if (hostEl) hostEl.value = '';
+  const userEl = document.getElementById('opsUser');
+  if (userEl) userEl.value = '';
+  const passEl = document.getElementById('opsPassword');
+  if (passEl) passEl.value = '';
   if (document.getElementById('opsKeyText')) document.getElementById('opsKeyText').value = '';
   if (document.getElementById('opsKeyPassphrase')) document.getElementById('opsKeyPassphrase').value = '';
   if (document.getElementById('opsSudoPassword')) document.getElementById('opsSudoPassword').value = '';
-  document.getElementById('opsSudoToggle').checked = false;
-  
+  const sudoToggle = document.getElementById('opsSudoToggle');
+  if (sudoToggle) sudoToggle.checked = false;
+
   selectServerColor('slate');
   setOpsAuthMethod('password');
   clearPemKey();
   toggleSudoPasswordInput();
   updateSSHCommandPreview();
   hideLoginError();
-  if (window.innerWidth < 680) switchLoginSegment('form');
+}
+
+function prepareNewServerForm() {
+  openNewConnectionForm();
 }
 
 function deleteSavedServer(id) {
@@ -525,58 +519,440 @@ function exportServersToJson() {
   showToast(`Exported ${clean.length} servers`);
 }
 
+let _pendingVaultContext = null;
+let _pendingBackupImport = null;
+
 function triggerImportServers() {
   const input = document.getElementById('importServersJsonInput');
-  if (input) input.click();
+  if (input) {
+    input.value = '';
+    input.click();
+  }
 }
 
 function handleImportServersJson(event) {
-  const file = event.target.files && event.target.files[0];
+  handleImportBackupFile(event);
+}
+
+function handleImportBackupFile(event) {
+  const input = event.target;
+  const file = input && input.files && input.files[0];
   if (!file) return;
+
+  const fileName = file.name || 'ServerCTL_Backup.vault';
   const reader = new FileReader();
   reader.onload = function(e) {
+    if (input) input.value = '';
     try {
-      const data = JSON.parse(e.target.result);
-      if (Array.isArray(data)) {
-        let importedCount = 0;
-        data.forEach(item => {
-          const host = item.host;
-          const user = item.username || item.user;
-          if (!host || !user) return;
-          const authType = (item.authMethod === 'pemKey' || item.authType === 'key') ? 'key' : 'password';
-          const existingIdx = appState.savedServers.findIndex(s => s.host === host && s.user === user);
-          const serverObj = {
-            id: 'srv-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4),
-            name: item.name || host,
-            host: host,
-            port: item.port || 22,
-            user: user,
-            color: item.color || 'slate',
-            authType: authType,
-            password: item.password || '',
-            keyText: item.keyText || '',
-            keyFileName: item.keyFileName || '',
-            useSudo: !!item.useSudo,
-            sudoPassword: item.sudoPassword || ''
-          };
-          if (existingIdx >= 0) {
-            appState.savedServers[existingIdx] = serverObj;
-          } else {
-            appState.savedServers.push(serverObj);
-          }
-          importedCount++;
-        });
-        saveServersToStorage();
-        renderSavedServersList();
-        showToast(`Imported ${importedCount} servers`);
-      } else {
-        showLoginError('Invalid JSON format: expected array of servers');
-      }
+      const base64 = arrayBufferToBase64(e.target.result);
+      processBackupBase64(base64, fileName, '');
     } catch (err) {
-      showLoginError('Failed to parse JSON file: ' + err.message);
+      reportBackupImportError('Failed to read backup file: ' + (err.message || err));
     }
   };
-  reader.readAsText(file);
+  reader.onerror = function() {
+    if (input) input.value = '';
+    reportBackupImportError('Unable to read the selected file.');
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+function checkPendingExternalBackup() {
+  if (!window.AndroidBackup || typeof window.AndroidBackup.consumePendingExternalBackup !== 'function') {
+    return;
+  }
+  try {
+    const raw = window.AndroidBackup.consumePendingExternalBackup();
+    const res = JSON.parse(raw || '{}');
+    if (res && res.hasPending && res.base64) {
+      processBackupBase64(res.base64, res.fileName || 'ServerCTL_Backup.vault', '');
+    }
+  } catch (e) {
+    reportBackupImportError('Failed to open backup file: ' + (e.message || e));
+  }
+}
+
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function processBackupBase64(base64, fileName, password) {
+  let parsed = null;
+  if (window.AndroidBackup && typeof window.AndroidBackup.parseBackupBase64 === 'function') {
+    try {
+      const raw = window.AndroidBackup.parseBackupBase64(base64, password || '');
+      parsed = JSON.parse(raw);
+    } catch (e) {
+      reportBackupImportError('Failed to parse backup response: ' + (e.message || e));
+      return;
+    }
+  } else {
+    parsed = await parseBackupInBrowserFallback(base64, password || '');
+  }
+
+  if (!parsed) {
+    reportBackupImportError('Unable to inspect backup file.');
+    return;
+  }
+
+  if (!parsed.success) {
+    if (parsed.errorCode === 'PASSWORD_REQUIRED' || parsed.errorCode === 'WRONG_PASSWORD') {
+      openVaultPasswordModal(base64, fileName, parsed.errorCode === 'WRONG_PASSWORD' ? parsed.error : '');
+      return;
+    }
+    reportBackupImportError(parsed.error || 'Unsupported backup file.');
+    return;
+  }
+
+  const servers = Array.isArray(parsed.servers) ? parsed.servers : [];
+  if (servers.length === 0) {
+    reportBackupImportError('This backup contains no saved servers to import.');
+    return;
+  }
+
+  openBackupImportPreviewModal(parsed, fileName);
+}
+
+async function parseBackupInBrowserFallback(base64, password) {
+  try {
+    const bin = atob(base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+
+    const header = String.fromCharCode.apply(null, bytes.subarray(0, 9));
+    if (header === 'STTVAULT2') {
+      if (!window.crypto || !window.crypto.subtle) {
+        return { success: false, errorCode: 'UNSUPPORTED_FORMAT', error: 'Vault decryption requires the Android app or a secure browser context.' };
+      }
+      if (bytes.length < 54) {
+        return { success: false, errorCode: 'PAYLOAD_TOO_SHORT', error: 'Backup file is incomplete or truncated.' };
+      }
+      const salt = bytes.subarray(9, 25);
+      const nonce = bytes.subarray(25, 37);
+      const cipher = bytes.subarray(37);
+      const secretStr = (password && password.trim()) ? password.trim() : 'serverctl_opsdeck_secure_vault_v2_bundle';
+      const ikm = await window.crypto.subtle.importKey('raw', new TextEncoder().encode(secretStr), 'HKDF', false, ['deriveKey']);
+      const aesKey = await window.crypto.subtle.deriveKey(
+        { name: 'HKDF', hash: 'SHA-256', salt, info: new Uint8Array(0) },
+        ikm,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['decrypt']
+      );
+      try {
+        const plainBuf = await window.crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce }, aesKey, cipher);
+        const payload = JSON.parse(new TextDecoder().decode(plainBuf));
+        return normalizeBrowserPayload(payload);
+      } catch (_) {
+        return (password && password.trim())
+          ? { success: false, errorCode: 'WRONG_PASSWORD', error: 'Incorrect vault password or corrupted backup file.' }
+          : { success: false, errorCode: 'PASSWORD_REQUIRED', error: 'This backup vault is password-protected.' };
+      }
+    }
+
+    const text = new TextDecoder().decode(bytes).replace(/^\uFEFF/, '').trim();
+    const json = JSON.parse(text);
+    if (Array.isArray(json)) {
+      return {
+        success: true,
+        format: 'json_array',
+        summary: { deviceName: 'JSON Export', serverCount: json.length, pemKeyCount: 0 },
+        servers: json.map(normalizeBrowserFlatServer).filter(Boolean)
+      };
+    }
+    if (json && Array.isArray(json.servers)) {
+      return normalizeBrowserPayload(json);
+    }
+    return { success: false, errorCode: 'UNSUPPORTED_FORMAT', error: 'Unsupported JSON format.' };
+  } catch (e) {
+    return { success: false, errorCode: 'PARSE_ERROR', error: e.message || 'Failed to parse backup file.' };
+  }
+}
+
+function normalizeBrowserFlatServer(item) {
+  if (!item || !item.host || !(item.username || item.user)) return null;
+  const authType = (item.authMethod === 'pemKey' || item.authType === 'key') ? 'key' : 'password';
+  return {
+    name: (item.name || item.host).trim(),
+    host: item.host.trim(),
+    port: parseInt(item.port, 10) || 22,
+    user: (item.username || item.user).trim(),
+    color: (item.color || 'slate').toLowerCase(),
+    authType,
+    password: item.password || '',
+    keyPassphrase: item.keyPassphrase || '',
+    keyText: item.keyText || '',
+    keyFileName: item.keyFileName || '',
+    useSudo: !!item.useSudo,
+    sudoPassword: item.sudoPassword || ''
+  };
+}
+
+function normalizeBrowserPayload(payload) {
+  const pemByName = {};
+  const pemByPath = {};
+  (payload.pemFiles || []).forEach(p => {
+    if (p && p.content) {
+      if (p.filename) pemByName[p.filename] = p.content;
+      if (p.originalPath) pemByPath[p.originalPath] = p.content;
+    }
+  });
+  const keychain = payload.keychainItems || {};
+  const servers = (payload.servers || []).map(entry => {
+    const srv = entry.server || entry;
+    if (!srv.host || !(srv.username || srv.user)) return null;
+    const user = (srv.username || srv.user).trim();
+    const host = srv.host.trim();
+    const portStr = String(srv.port || '22').trim() || '22';
+    const isKey = srv.authMethod === 'pemKey' || srv.authType === 'key';
+    const acc = `${user}@${host}:${portStr}`;
+    const sshPass = entry.sshPassword || keychain[acc] || '';
+    const sudoPass = entry.sudoPassword || keychain[`sudo:${acc}`] || '';
+    const keyPath = srv.keyPath || '';
+    const fname = entry.pemKeyFilename || (keyPath ? keyPath.split(/[/\\]/).pop() : '');
+    const pemContent = entry.pemKeyContent || pemByPath[keyPath] || pemByName[fname] || '';
+    return {
+      name: (srv.name || host).trim(),
+      host,
+      port: parseInt(portStr, 10) || 22,
+      user,
+      color: (srv.color || 'slate').toLowerCase(),
+      authType: isKey ? 'key' : 'password',
+      password: isKey ? '' : sshPass,
+      keyPassphrase: isKey ? sshPass : '',
+      keyText: isKey ? pemContent : '',
+      keyFileName: isKey ? fname : '',
+      useSudo: !!srv.useSudo,
+      sudoPassword: sudoPass
+    };
+  }).filter(Boolean);
+  return {
+    success: true,
+    format: 'vault',
+    summary: {
+      deviceName: payload.deviceName || 'Mac',
+      createdAt: payload.createdAt || '',
+      serverCount: servers.length,
+      pemKeyCount: (payload.pemFiles || []).length
+    },
+    servers
+  };
+}
+
+function reportBackupImportError(message) {
+  const loginModal = document.getElementById('loginScreen');
+  if (loginModal && loginModal.style.display === 'flex') {
+    showLoginError(message);
+  }
+  showToast(message, 'error');
+}
+
+function openVaultPasswordModal(base64, fileName, errorMsg) {
+  _pendingVaultContext = { base64, fileName };
+  const errHtml = errorMsg
+    ? `<div class="vault-error-box">${escapeHtml(errorMsg)}</div>`
+    : '';
+  openModal('Unlock Encrypted Vault', `
+    <form onsubmit="submitVaultPasswordUnlock(event)">
+      <div class="vault-summary-banner">
+        <div class="vault-summary-title">
+          <span>${escapeHtml(fileName || 'ServerCTL Backup')}</span>
+          <span class="vault-badge vault-badge-key">Encrypted</span>
+        </div>
+        <div class="vault-summary-meta">This backup is protected with a password from your Mac app.</div>
+      </div>
+      ${errHtml}
+      <div class="form-group">
+        <label>Vault Password</label>
+        <div class="input-with-action">
+          <input type="password" class="form-input" id="vaultPasswordInput" placeholder="Enter backup password" autofocus required>
+          <button type="button" class="btn-toggle-eye" onclick="togglePasswordVisibility('vaultPasswordInput', this)" title="Show / Hide Password">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div class="confirm-dialog-actions">
+        <button type="button" class="btn btn-secondary" onclick="cancelVaultImport()">Cancel</button>
+        <button type="submit" class="btn btn-primary">Unlock &amp; Preview</button>
+      </div>
+    </form>
+  `);
+  setTimeout(() => {
+    const el = document.getElementById('vaultPasswordInput');
+    if (el) el.focus();
+  }, 80);
+}
+
+function submitVaultPasswordUnlock(e) {
+  e.preventDefault();
+  if (!_pendingVaultContext) return;
+  const pwd = document.getElementById('vaultPasswordInput')?.value || '';
+  if (!pwd.trim()) return;
+  const { base64, fileName } = _pendingVaultContext;
+  processBackupBase64(base64, fileName, pwd);
+}
+
+function cancelVaultImport() {
+  _pendingVaultContext = null;
+  _pendingBackupImport = null;
+  closeModal();
+}
+
+function formatBackupDateLabel(isoStr) {
+  if (!isoStr) return '';
+  const d = new Date(isoStr);
+  if (isNaN(d.getTime())) return '';
+  return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+}
+
+function openBackupImportPreviewModal(parsed, fileName) {
+  _pendingVaultContext = null;
+  _pendingBackupImport = parsed;
+  const servers = parsed.servers || [];
+  const summary = parsed.summary || {};
+  const deviceLabel = summary.deviceName || 'Mac Backup';
+  const dateLabel = formatBackupDateLabel(summary.createdAt);
+  const pemCount = summary.pemKeyCount || servers.filter(s => s.authType === 'key' && s.keyText).length;
+
+  const metaParts = [deviceLabel];
+  if (dateLabel) metaParts.push(dateLabel);
+  metaParts.push(`${servers.length} server${servers.length === 1 ? '' : 's'}`);
+  if (pemCount > 0) metaParts.push(`${pemCount} PEM key${pemCount === 1 ? '' : 's'}`);
+
+  const listHtml = servers.map(s => {
+    const sc = getColorObj(s.color);
+    const authBadge = s.authType === 'key'
+      ? `<span class="vault-badge vault-badge-key">${s.keyText ? 'PEM Key' : 'Key'}</span>`
+      : `<span class="vault-badge">${s.password ? 'Password' : 'SSH'}</span>`;
+    const sudoBadge = s.useSudo ? `<span class="vault-badge vault-badge-sudo">Sudo</span>` : '';
+    return `
+      <div class="vault-preview-row">
+        <div class="vault-preview-main">
+          <span class="color-dot" style="background:${sc.hex};"></span>
+          <div class="vault-preview-text">
+            <div class="vault-preview-name">${escapeHtml(s.name || s.host)}</div>
+            <div class="vault-preview-host">${escapeHtml(s.user)}@${escapeHtml(s.host)}:${Number(s.port) || 22}</div>
+          </div>
+        </div>
+        <div class="vault-preview-badges">
+          ${authBadge}
+          ${sudoBadge}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  const hasExisting = (appState.savedServers || []).length > 0;
+  const modeHtml = hasExisting ? `
+    <div class="vault-mode-row">
+      <label class="vault-mode-option">
+        <input type="radio" name="vaultImportMode" value="merge" checked>
+        <span>Merge &amp; update (${appState.savedServers.length} existing)</span>
+      </label>
+      <label class="vault-mode-option">
+        <input type="radio" name="vaultImportMode" value="replace">
+        <span>Replace existing list</span>
+      </label>
+    </div>
+  ` : '';
+
+  openModal('Import ServerCTL Backup', `
+    <div class="vault-summary-banner">
+      <div class="vault-summary-title">
+        <span>${escapeHtml(fileName || 'Backup Ready')}</span>
+        <span class="vault-badge vault-badge-key">${servers.length} Server${servers.length === 1 ? '' : 's'}</span>
+      </div>
+      <div class="vault-summary-meta">${escapeHtml(metaParts.join(' · '))}</div>
+    </div>
+    <div class="vault-preview-list">${listHtml}</div>
+    ${modeHtml}
+    <div class="confirm-dialog-actions">
+      <button type="button" class="btn btn-secondary" onclick="cancelVaultImport()">Cancel</button>
+      <button type="button" class="btn btn-primary" onclick="confirmBackupImport()">Import ${servers.length} Server${servers.length === 1 ? '' : 's'}</button>
+    </div>
+  `);
+}
+
+function confirmBackupImport() {
+  if (!_pendingBackupImport || !Array.isArray(_pendingBackupImport.servers)) {
+    closeModal();
+    return;
+  }
+
+  const modeEl = document.querySelector('input[name="vaultImportMode"]:checked');
+  const replaceAll = modeEl && modeEl.value === 'replace';
+  const incoming = _pendingBackupImport.servers;
+  _pendingBackupImport = null;
+
+  if (replaceAll) {
+    appState.savedServers = [];
+  }
+
+  let importedCount = 0;
+  incoming.forEach(item => {
+    const host = (item.host || '').trim();
+    const user = (item.user || item.username || '').trim();
+    if (!host || !user) return;
+    const port = parseInt(item.port, 10) || 22;
+    const authType = (item.authType === 'key' || item.authMethod === 'pemKey') ? 'key' : 'password';
+
+    const existingIdx = appState.savedServers.findIndex(
+      s => s.host === host && s.user === user && (parseInt(s.port, 10) || 22) === port
+    );
+    const existing = existingIdx >= 0 ? appState.savedServers[existingIdx] : null;
+
+    const serverObj = {
+      id: existing ? existing.id : ('srv-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4)),
+      name: item.name || host,
+      host,
+      port,
+      user,
+      color: item.color || 'slate',
+      authType,
+      password: item.password || (existing ? existing.password : ''),
+      keyPassphrase: item.keyPassphrase || (existing ? existing.keyPassphrase : ''),
+      keyText: item.keyText || (existing ? existing.keyText : ''),
+      keyFileName: item.keyFileName || (existing ? existing.keyFileName : ''),
+      useSudo: !!item.useSudo,
+      sudoPassword: item.sudoPassword || (existing ? existing.sudoPassword : '')
+    };
+
+    if (existingIdx >= 0) {
+      appState.savedServers[existingIdx] = serverObj;
+    } else {
+      appState.savedServers.push(serverObj);
+    }
+    importedCount++;
+  });
+
+  saveServersToStorage();
+  renderSavedServersList();
+  hideLoginError();
+
+  if (appState.savedServers.length > 0 && !(document.getElementById('opsHost')?.value || '').trim()) {
+    applyServerToForm(appState.savedServers[0]);
+  }
+
+  closeModal();
+  if (!appState.isConnected) {
+    openLoginScreen();
+    switchLoginSegment('saved');
+  } else {
+    const loginModal = document.getElementById('loginScreen');
+    if (loginModal && loginModal.style.display === 'flex') {
+      switchLoginSegment('saved');
+    }
+  }
+  showToast(`Imported ${importedCount} server${importedCount === 1 ? '' : 's'} from backup`, 'success');
 }
 
 // Error Banner UI & Copy Error Action
@@ -791,11 +1167,10 @@ async function runPM2Command(subCmd) {
   return userRes;
 }
 
-// Connect Action
+// Connect Action (direct connect for saved servers without opening form)
 function connectSavedServer(id) {
   const s = appState.savedServers.find(x => x.id === id);
   if (s) {
-    applyServerToForm(s);
     executeConnection(s);
   }
 }
@@ -887,7 +1262,9 @@ async function executeConnection(serverProfile) {
   if (btnText) btnText.innerText = 'Connecting SSH...';
   if (submitBtn) submitBtn.disabled = true;
   window._connecting = true;
+  window._connectingServerId = serverProfile.id || null;
   hideLoginError();
+  renderSavedServersList(document.getElementById('savedServerFilter')?.value || '');
 
   let connectOk = false;
   let errorMsg = '';
@@ -919,8 +1296,14 @@ async function executeConnection(serverProfile) {
   if (btnText) btnText.innerText = 'Connect to Server';
   if (submitBtn) submitBtn.disabled = false;
   window._connecting = false;
+  window._connectingServerId = null;
+  renderSavedServersList(document.getElementById('savedServerFilter')?.value || '');
 
   if (!connectOk) {
+    const modal = document.getElementById('loginScreen');
+    if (modal && modal.style.display === 'none') {
+      openLoginScreen();
+    }
     showLoginError(`SSH Connection Failed:\n${errorMsg}`);
     return;
   }
