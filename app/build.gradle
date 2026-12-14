@@ -2,6 +2,60 @@ plugins {
     id 'com.android.application'
 }
 
+def runGit = { List<String> args ->
+    try {
+        def proc = new ProcessBuilder(['git'] + args)
+                .directory(rootProject.projectDir)
+                .redirectErrorStream(true)
+                .start()
+        def out = proc.inputStream.getText('UTF-8').trim()
+        return proc.waitFor() == 0 ? out : ""
+    } catch (Exception ignored) {
+        return ""
+    }
+}
+
+def resolveAppVersion = {
+    def commitCountStr = runGit(['rev-list', '--count', 'HEAD'])
+    int commitCount = commitCountStr.isInteger() ? Math.max(1, commitCountStr.toInteger()) : 1
+
+    def propCode = project.findProperty('versionCode') ?: System.getenv('VERSION_CODE')
+    int resolvedCode = (propCode != null && propCode.toString().isInteger()) ? propCode.toString().toInteger() : commitCount
+
+    def propName = project.findProperty('versionName') ?: System.getenv('VERSION_NAME')
+    String resolvedName = propName ? propName.toString().replaceFirst(/^v/, '').trim() : ""
+
+    if (!resolvedName) {
+        def exactTag = runGit(['describe', '--tags', '--exact-match', '--match', 'v[0-9]*.[0-9]*.[0-9]*', 'HEAD'])
+        if (exactTag) {
+            resolvedName = exactTag.replaceFirst(/^v/, '')
+        } else {
+            def desc = runGit(['describe', '--tags', '--long', '--match', 'v[0-9]*.[0-9]*.[0-9]*', 'HEAD'])
+            def m = (desc =~ /^v(\d+)\.(\d+)\.(\d+)-(\d+)-g[0-9a-f]+$/)
+            if (m.matches()) {
+                int major = m[0][1].toInteger()
+                int minor = m[0][2].toInteger()
+                int patch = m[0][3].toInteger()
+                int ahead = m[0][4].toInteger()
+                resolvedName = "${major}.${minor}.${patch + ahead}"
+            } else {
+                resolvedName = "1.0.${commitCount}"
+            }
+        }
+    }
+
+    return [code: resolvedCode, name: resolvedName]
+}
+
+def appVersion = resolveAppVersion()
+
+def releaseStoreFilePath = project.findProperty('RELEASE_STORE_FILE') ?: System.getenv('RELEASE_STORE_FILE')
+def releaseStorePassword = project.findProperty('RELEASE_STORE_PASSWORD') ?: System.getenv('RELEASE_STORE_PASSWORD')
+def releaseKeyAlias = project.findProperty('RELEASE_KEY_ALIAS') ?: System.getenv('RELEASE_KEY_ALIAS')
+def releaseKeyPassword = project.findProperty('RELEASE_KEY_PASSWORD') ?: System.getenv('RELEASE_KEY_PASSWORD')
+def releaseKeystoreFile = releaseStoreFilePath ? file(releaseStoreFilePath) : null
+def hasReleaseKeystore = releaseKeystoreFile != null && releaseKeystoreFile.exists() && releaseStorePassword && releaseKeyAlias && releaseKeyPassword
+
 android {
     namespace 'com.spacetotech.serverctl'
     compileSdk 34
@@ -10,16 +64,39 @@ android {
         applicationId "com.spacetotech.serverctl"
         minSdk 24
         targetSdk 34
-        versionCode 1
-        versionName "1.0.0"
+        versionCode appVersion.code
+        versionName appVersion.name
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        release {
+            if (hasReleaseKeystore) {
+                storeFile releaseKeystoreFile
+                storePassword releaseStorePassword.toString()
+                keyAlias releaseKeyAlias.toString()
+                keyPassword releaseKeyPassword.toString()
+            }
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    applicationVariants.all { variant ->
+        variant.outputs.all { output ->
+            def ver = variant.versionName ?: appVersion.name
+            if (variant.buildType.name == "release") {
+                outputFileName = "ServerCTL-v${ver}.apk"
+            } else {
+                outputFileName = "ServerCTL-v${ver}-${variant.buildType.name}.apk"
+            }
         }
     }
 
@@ -44,6 +121,7 @@ dependencies {
     implementation 'androidx.appcompat:appcompat:1.6.1'
     implementation 'com.google.android.material:material:1.11.0'
     implementation 'androidx.webkit:webkit:1.10.0'
+    implementation 'androidx.biometric:biometric:1.1.0'
     implementation 'com.github.mwiede:jsch:2.28.6'
     implementation 'org.bouncycastle:bcprov-jdk18on:1.84'
     testImplementation 'junit:junit:4.13.2'

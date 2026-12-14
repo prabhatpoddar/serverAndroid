@@ -55,9 +55,16 @@ let appState = {
   usersLoaded: false,
   gitTokens: [],
   gitServerInfo: '',
-  aiKeys: []
+  aiKeys: [],
+  theme: 'default'
 };
 
+const THEME_STORAGE_KEY = 'ops_theme_v1';
+const APP_THEMES = {
+  default: { id: 'default', label: 'Default', subtitle: 'Midnight Slate' },
+  dark:    { id: 'dark',    label: 'Full Dark', subtitle: 'Pitch Black' },
+  light:   { id: 'light',   label: 'White', subtitle: 'Clean Light' }
+};
 const RECENT_ACTIONS_STORAGE_KEY = 'ops_recent_actions_v1';
 const POLLING_INTERVAL_STORAGE_KEY = 'ops_polling_interval_v1';
 const GIT_TOKENS_STORAGE_KEY = 'ops_git_tokens_v1';
@@ -91,6 +98,7 @@ function getColorObj(key) {
 
 // Initialize App
 document.addEventListener('DOMContentLoaded', () => {
+  loadThemePref();
   loadSavedServers();
   loadRecentActions();
   loadPollingIntervalPref();
@@ -107,6 +115,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (closeBtn) closeBtn.style.display = appState.isConnected ? 'flex' : 'none';
   checkPendingExternalBackup();
   initPullToRefresh();
+  renderAppLockSettings();
 });
 
 window.__onExternalBackupReady = function() {
@@ -2859,8 +2868,8 @@ function createPM2CardEl() {
     </button>
     <div class="pm2-stats-grid">
       <div class="stat-box"><span class="stat-lbl">CPU</span><span class="stat-val pm2-cpu" style="color:var(--accent-cyan);"></span></div>
-      <div class="stat-box"><span class="stat-lbl">RAM</span><span class="stat-val pm2-mem" style="color:#38bdf8;"></span></div>
-      <div class="stat-box"><span class="stat-lbl">Uptime</span><span class="stat-val pm2-uptime" style="color:#34d399;"></span></div>
+      <div class="stat-box"><span class="stat-lbl">RAM</span><span class="stat-val pm2-mem" style="color:var(--text-info-accent);"></span></div>
+      <div class="stat-box"><span class="stat-lbl">Uptime</span><span class="stat-val pm2-uptime" style="color:var(--text-success-accent);"></span></div>
       <div class="stat-box"><span class="stat-lbl">Restarts</span><span class="stat-val pm2-restarts" style="color:var(--accent-warning);"></span></div>
     </div>
     <div class="pm2-actions-wrap">
@@ -3011,7 +3020,7 @@ function renderPM2() {
   if (appState.pm2Status === 'error') {
     setStaticState(`
       <div class="pm2-card" style="text-align:center; padding:22px 16px;">
-        <div class="item-title" style="margin-bottom:6px; color:#fca5a5; justify-content:center;">PM2 Error</div>
+        <div class="item-title" style="margin-bottom:6px; color:var(--text-danger-accent); justify-content:center;">PM2 Error</div>
         <div class="item-sub" style="margin-bottom:12px; word-break:break-word;">${escapeHtml(appState.pm2Error)}</div>
         <button class="btn btn-sm btn-primary" onclick="refreshPM2()">Retry</button>
       </div>
@@ -4190,6 +4199,11 @@ function openModal(title, contentHtml) {
 }
 
 function closeModal() {
+  if (typeof _pendingPinVerifyResolver === 'function') {
+    const resolver = _pendingPinVerifyResolver;
+    _pendingPinVerifyResolver = null;
+    resolver(false);
+  }
   const overlay = document.getElementById('modalOverlay');
   if (!overlay || !overlay.classList.contains('active')) return;
   overlay.classList.add('closing');
@@ -5301,7 +5315,7 @@ const MORE_FEATURE_META = {
   },
   settings: {
     title: 'Settings',
-    subtitle: 'Telemetry, server profiles, utilities & session',
+    subtitle: 'Theme, App Lock, telemetry, servers & session',
     actionsHtml: () => ''
   }
 };
@@ -5417,6 +5431,7 @@ function renderActiveMoreFeature() {
   else if (f === 'projects') renderProjects();
   else if (f === 'git_tokens') renderGitTokens();
   else if (f === 'ai_keys') renderAiKeys();
+  else if (f === 'settings') renderAppLockSettings();
 }
 
 async function refreshActiveMoreFeature(options = {}) {
@@ -5439,6 +5454,8 @@ async function refreshActiveMoreFeature(options = {}) {
   }
   if (f === 'settings') {
     updateConnectedUIState(appState.activeServer);
+    renderSettingsThemeUI();
+    renderAppLockSettings();
     return;
   }
 
@@ -7241,8 +7258,543 @@ async function scanServerAiEnvKeys() {
 }
 
 // ----------------------------------------------------------------------------
-// 6. SETTINGS HELPERS
+// 6. SETTINGS & APP LOCK HELPERS
 // ----------------------------------------------------------------------------
+const _pendingAppLockRequests = new Map();
+let _appLockReqSeq = 0;
+let _pendingPinVerifyResolver = null;
+let _pendingSetPinOpts = null;
+
+window.__onAppLockResult = function(requestId, jsonPayload) {
+  const entry = _pendingAppLockRequests.get(requestId);
+  if (!entry) return;
+  _pendingAppLockRequests.delete(requestId);
+  clearTimeout(entry.timer);
+  try {
+    entry.resolve(JSON.parse(jsonPayload || '{}'));
+  } catch (_) {
+    entry.resolve({ success: false, error: 'Invalid response from lock service' });
+  }
+};
+
+function callAppLockAsync(methodName, ...args) {
+  return new Promise(resolve => {
+    if (!window.AndroidAppLock || typeof window.AndroidAppLock[methodName] !== 'function') {
+      resolve({ success: false, error: 'App Lock is only available in the Android app.' });
+      return;
+    }
+    const reqId = `lock_${Date.now()}_${++_appLockReqSeq}`;
+    const timer = setTimeout(() => {
+      if (_pendingAppLockRequests.has(reqId)) {
+        _pendingAppLockRequests.delete(reqId);
+        resolve({ success: false, error: 'Authentication timed out' });
+      }
+    }, 120000);
+    _pendingAppLockRequests.set(reqId, { resolve, timer });
+    try {
+      window.AndroidAppLock[methodName](reqId, ...args);
+    } catch (e) {
+      _pendingAppLockRequests.delete(reqId);
+      clearTimeout(timer);
+      resolve({ success: false, error: e.message || 'Unable to invoke App Lock' });
+    }
+  });
+}
+
+function getAppLockStatus() {
+  if (!window.AndroidAppLock || typeof window.AndroidAppLock.getStatusJson !== 'function') {
+    return {
+      available: false,
+      enabled: false,
+      mode: 'pin',
+      hasPin: false,
+      pinLength: 4,
+      allowBiometricWithPin: false,
+      timeoutSeconds: 0,
+      biometricAvailable: false,
+      biometricStatusText: 'Android native bridge unavailable',
+      deviceSecure: false,
+      deviceSecureStatusText: 'Android native bridge unavailable'
+    };
+  }
+  try {
+    const parsed = JSON.parse(window.AndroidAppLock.getStatusJson() || '{}');
+    return { available: true, ...parsed };
+  } catch (_) {
+    return { available: false, enabled: false, mode: 'pin' };
+  }
+}
+
+function formatAppLockModeLabel(mode) {
+  if (mode === 'fingerprint') return 'Fingerprint';
+  if (mode === 'screen_lock') return 'Screen Lock';
+  return 'PIN';
+}
+
+function renderAppLockSettings() {
+  const status = getAppLockStatus();
+  const badge = document.getElementById('appLockStatusBadge');
+  const toggle = document.getElementById('cfgAppLockToggle');
+  const btnPin = document.getElementById('appLockMethodPin');
+  const btnFp = document.getElementById('appLockMethodFingerprint');
+  const btnScreen = document.getElementById('appLockMethodScreenLock');
+  const fpSub = document.getElementById('appLockFingerprintSub');
+  const screenSub = document.getElementById('appLockScreenLockSub');
+  const activeControls = document.getElementById('appLockActiveControls');
+  const pinBioRow = document.getElementById('appLockPinBiometricRow');
+  const pinBioToggle = document.getElementById('cfgPinBiometricToggle');
+  const btnChangePin = document.getElementById('btnChangeAppPin');
+  const timeoutSel = document.getElementById('cfgAppLockTimeout');
+
+  if (badge) {
+    badge.className = `badge ${status.enabled ? 'badge-online' : 'badge-muted'}`;
+    badge.textContent = status.enabled ? formatAppLockModeLabel(status.mode) : 'Off';
+  }
+  if (toggle) {
+    toggle.checked = !!status.enabled;
+  }
+
+  if (btnPin) btnPin.classList.toggle('active', !!(status.enabled && status.mode === 'pin'));
+  if (btnFp) {
+    btnFp.classList.toggle('active', !!(status.enabled && status.mode === 'fingerprint'));
+    btnFp.classList.toggle('unavailable', !status.biometricAvailable);
+  }
+  if (btnScreen) {
+    btnScreen.classList.toggle('active', !!(status.enabled && status.mode === 'screen_lock'));
+    btnScreen.classList.toggle('unavailable', !status.deviceSecure);
+  }
+
+  if (fpSub) {
+    fpSub.textContent = status.biometricAvailable ? 'Device sensor' : 'Not enrolled';
+  }
+  if (screenSub) {
+    screenSub.textContent = status.deviceSecure ? 'Phone PIN / pattern' : 'Not configured';
+  }
+  if (activeControls) {
+    activeControls.style.display = status.enabled ? 'block' : 'none';
+  }
+  if (pinBioRow) {
+    pinBioRow.style.display = (status.enabled && status.mode === 'pin' && status.biometricAvailable) ? 'flex' : 'none';
+  }
+  if (pinBioToggle) {
+    pinBioToggle.checked = !!status.allowBiometricWithPin;
+  }
+  if (btnChangePin) {
+    btnChangePin.style.display = (status.enabled && status.mode === 'pin') ? 'inline-flex' : 'none';
+  }
+  if (timeoutSel) {
+    timeoutSel.value = String(status.timeoutSeconds || 0);
+  }
+}
+
+function verifyCurrentAppLockIfEnabled() {
+  const status = getAppLockStatus();
+  if (!status.enabled) return Promise.resolve(true);
+
+  if (status.mode === 'pin') {
+    return openVerifyPinModal();
+  }
+
+  return callAppLockAsync('verifyCurrentLockAsync').then(res => {
+    if (res && res.success) return true;
+    if (res && !res.cancelled && res.error) {
+      showToast(res.error, 'error');
+    }
+    return false;
+  });
+}
+
+function openVerifyPinModal() {
+  return new Promise(resolve => {
+    _pendingPinVerifyResolver = resolve;
+    const html = `
+      <form onsubmit="submitVerifyPinForm(event)">
+        <p class="mono-sub" style="margin-bottom:12px;">Enter your current PIN to confirm this change.</p>
+        <div class="form-group">
+          <label for="verifyCurrentPinInput">Current PIN</label>
+          <div class="input-with-action">
+            <input type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" class="form-input font-mono" id="verifyCurrentPinInput" placeholder="Enter PIN" required>
+            <button type="button" class="btn-toggle-eye" onclick="togglePasswordVisibility('verifyCurrentPinInput', this)" title="Show / Hide PIN">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </div>
+        <div id="verifyPinErrorMsg" class="mono-sub" style="color:#f87171; min-height:18px; margin-bottom:10px;"></div>
+        <div class="modal-btn-row">
+          <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Verify</button>
+        </div>
+      </form>
+    `;
+    openModal('Verify Current PIN', html);
+    setTimeout(() => {
+      const input = document.getElementById('verifyCurrentPinInput');
+      if (input) input.focus();
+    }, 120);
+  });
+}
+
+function submitVerifyPinForm(event) {
+  event.preventDefault();
+  const input = document.getElementById('verifyCurrentPinInput');
+  const errEl = document.getElementById('verifyPinErrorMsg');
+  const pin = (input ? input.value : '').trim();
+  if (!window.AndroidAppLock || typeof window.AndroidAppLock.verifyPin !== 'function') {
+    if (errEl) errEl.textContent = 'App Lock bridge unavailable';
+    return;
+  }
+  let res = {};
+  try {
+    res = JSON.parse(window.AndroidAppLock.verifyPin(pin) || '{}');
+  } catch (_) {
+    res = { success: false, error: 'Verification failed' };
+  }
+  if (res.success) {
+    const resolver = _pendingPinVerifyResolver;
+    _pendingPinVerifyResolver = null;
+    closeModal();
+    if (resolver) resolver(true);
+  } else {
+    if (errEl) errEl.textContent = res.error || 'Incorrect PIN';
+    if (input) {
+      input.value = '';
+      input.focus();
+    }
+  }
+}
+
+async function handleAppLockToggle(checkboxEl) {
+  const wantEnable = !!(checkboxEl && checkboxEl.checked);
+  if (checkboxEl) checkboxEl.checked = !wantEnable;
+
+  const status = getAppLockStatus();
+  if (!status.available) {
+    showToast('App Lock requires the Android app', 'warning');
+    return;
+  }
+
+  if (wantEnable) {
+    openChooseLockMethodModal();
+    return;
+  }
+
+  const verified = await verifyCurrentAppLockIfEnabled();
+  if (!verified) {
+    renderAppLockSettings();
+    return;
+  }
+
+  try {
+    const res = JSON.parse(window.AndroidAppLock.disableLock() || '{}');
+    if (res.success) {
+      showToast('App Lock disabled', 'info');
+    } else {
+      showToast(res.error || 'Unable to disable App Lock', 'error');
+    }
+  } catch (_) {
+    showToast('Unable to disable App Lock', 'error');
+  }
+  renderAppLockSettings();
+}
+
+function openChooseLockMethodModal() {
+  const status = getAppLockStatus();
+  const html = `
+    <p class="mono-sub" style="margin-bottom:12px;">Choose how you want to unlock OpsDeck:</p>
+    <div class="more-list">
+      <button type="button" class="more-feature-row-card" onclick="closeModal(); selectAppLockMethod('pin');">
+        <div class="more-row-meta">
+          <div class="more-tile-title">PIN Code</div>
+          <div class="more-tile-sub">Create a 4 to 6 digit custom passcode</div>
+        </div>
+        <svg class="more-row-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg>
+      </button>
+      <button type="button" class="more-feature-row-card" onclick="closeModal(); selectAppLockMethod('fingerprint');">
+        <div class="more-row-meta">
+          <div class="more-tile-title">Fingerprint</div>
+          <div class="more-tile-sub">${escapeHtml(status.biometricAvailable ? 'Use your enrolled fingerprint / biometric sensor' : (status.biometricStatusText || 'Not enrolled on device'))}</div>
+        </div>
+        <svg class="more-row-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg>
+      </button>
+      <button type="button" class="more-feature-row-card" onclick="closeModal(); selectAppLockMethod('screen_lock');">
+        <div class="more-row-meta">
+          <div class="more-tile-title">Screen Lock</div>
+          <div class="more-tile-sub">${escapeHtml(status.deviceSecure ? 'Use your phone\'s existing PIN, pattern, or password' : (status.deviceSecureStatusText || 'No screen lock set on device'))}</div>
+        </div>
+        <svg class="more-row-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg>
+      </button>
+    </div>
+  `;
+  openModal('Enable App Lock', html);
+}
+
+async function selectAppLockMethod(targetMode) {
+  const status = getAppLockStatus();
+  if (!status.available) {
+    showToast('App Lock requires the Android app', 'warning');
+    return;
+  }
+
+  if (status.enabled && status.mode === targetMode) {
+    if (targetMode === 'pin') {
+      await openChangePinModal();
+    } else {
+      showToast(`Already protected with ${formatAppLockModeLabel(targetMode)}`, 'info');
+    }
+    return;
+  }
+
+  if (targetMode === 'fingerprint' && !status.biometricAvailable) {
+    showToast(status.biometricStatusText || 'Enroll a fingerprint in Android Settings first', 'warning');
+    return;
+  }
+  if (targetMode === 'screen_lock' && !status.deviceSecure) {
+    showToast(status.deviceSecureStatusText || 'Set a screen lock in Android Settings first', 'warning');
+    return;
+  }
+
+  if (status.enabled) {
+    const verified = await verifyCurrentAppLockIfEnabled();
+    if (!verified) {
+      renderAppLockSettings();
+      return;
+    }
+  }
+
+  if (targetMode === 'pin') {
+    openSetPinModal({
+      isChange: false,
+      timeoutSeconds: status.timeoutSeconds || 0,
+      allowBiometricWithPin: !!status.allowBiometricWithPin,
+      biometricAvailable: !!status.biometricAvailable
+    });
+    return;
+  }
+
+  if (targetMode === 'fingerprint') {
+    const res = await callAppLockAsync('enableBiometricLockAsync', status.timeoutSeconds || 0);
+    if (res && res.success) {
+      showToast('Fingerprint lock enabled', 'success');
+    } else if (res && !res.cancelled) {
+      showToast(res.error || 'Could not enable fingerprint lock', 'error');
+    }
+    renderAppLockSettings();
+    return;
+  }
+
+  if (targetMode === 'screen_lock') {
+    const res = await callAppLockAsync('enableScreenLockAsync', status.timeoutSeconds || 0);
+    if (res && res.success) {
+      showToast('Screen lock protection enabled', 'success');
+    } else if (res && !res.cancelled) {
+      showToast(res.error || 'Could not enable screen lock protection', 'error');
+    }
+    renderAppLockSettings();
+  }
+}
+
+async function openChangePinModal() {
+  const status = getAppLockStatus();
+  if (!status.available) return;
+  if (status.enabled) {
+    const verified = await verifyCurrentAppLockIfEnabled();
+    if (!verified) return;
+  }
+  openSetPinModal({
+    isChange: true,
+    timeoutSeconds: status.timeoutSeconds || 0,
+    allowBiometricWithPin: !!status.allowBiometricWithPin,
+    biometricAvailable: !!status.biometricAvailable
+  });
+}
+
+function openSetPinModal(opts = {}) {
+  _pendingSetPinOpts = opts;
+  const bioRow = opts.biometricAvailable
+    ? `
+      <div class="form-check-row" style="margin-top:8px;">
+        <label class="custom-checkbox-label">
+          <input type="checkbox" id="setupPinAllowBio" ${opts.allowBiometricWithPin ? 'checked' : ''}>
+          <span class="checkbox-custom">
+            <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+          </span>
+          <span>Also allow Fingerprint unlock</span>
+        </label>
+      </div>
+    `
+    : '';
+
+  const html = `
+    <form onsubmit="submitSetPinForm(event)">
+      <p class="mono-sub" style="margin-bottom:12px;">Enter a 4 to 6 digit numeric PIN to protect OpsDeck.</p>
+      <div class="form-group">
+        <label for="setupPinInput">New PIN (4–6 digits)</label>
+        <div class="input-with-action">
+          <input type="password" inputmode="numeric" pattern="[0-9]{4,6}" minlength="4" maxlength="6" autocomplete="off" class="form-input font-mono" id="setupPinInput" placeholder="e.g. 4829" required>
+          <button type="button" class="btn-toggle-eye" onclick="togglePasswordVisibility('setupPinInput', this)" title="Show / Hide PIN">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="setupPinConfirmInput">Confirm PIN</label>
+        <div class="input-with-action">
+          <input type="password" inputmode="numeric" pattern="[0-9]{4,6}" minlength="4" maxlength="6" autocomplete="off" class="form-input font-mono" id="setupPinConfirmInput" placeholder="Re-enter PIN" required>
+          <button type="button" class="btn-toggle-eye" onclick="togglePasswordVisibility('setupPinConfirmInput', this)" title="Show / Hide PIN">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+        </div>
+      </div>
+      ${bioRow}
+      <div id="setupPinErrorMsg" class="mono-sub" style="color:#f87171; min-height:18px; margin-bottom:10px;"></div>
+      <div class="modal-btn-row">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary">${opts.isChange ? 'Update PIN' : 'Enable PIN Lock'}</button>
+      </div>
+    </form>
+  `;
+  openModal(opts.isChange ? 'Change App PIN' : 'Set App PIN', html);
+  setTimeout(() => {
+    const input = document.getElementById('setupPinInput');
+    if (input) input.focus();
+  }, 120);
+}
+
+function submitSetPinForm(event) {
+  event.preventDefault();
+  const pinInput = document.getElementById('setupPinInput');
+  const confirmInput = document.getElementById('setupPinConfirmInput');
+  const bioCheckbox = document.getElementById('setupPinAllowBio');
+  const errEl = document.getElementById('setupPinErrorMsg');
+
+  const pin = (pinInput ? pinInput.value : '').trim();
+  const confirmPin = (confirmInput ? confirmInput.value : '').trim();
+
+  if (!/^[0-9]{4,6}$/.test(pin)) {
+    if (errEl) errEl.textContent = 'PIN must be 4 to 6 numeric digits.';
+    return;
+  }
+  if (pin !== confirmPin) {
+    if (errEl) errEl.textContent = 'PINs do not match.';
+    return;
+  }
+  if (!window.AndroidAppLock || typeof window.AndroidAppLock.setPinAndEnable !== 'function') {
+    if (errEl) errEl.textContent = 'App Lock bridge unavailable.';
+    return;
+  }
+
+  const opts = _pendingSetPinOpts || {};
+  const allowBio = bioCheckbox ? !!bioCheckbox.checked : !!opts.allowBiometricWithPin;
+  const timeoutSec = Number.isFinite(Number(opts.timeoutSeconds)) ? Number(opts.timeoutSeconds) : 0;
+
+  let res = {};
+  try {
+    res = JSON.parse(window.AndroidAppLock.setPinAndEnable(pin, allowBio, timeoutSec) || '{}');
+  } catch (_) {
+    res = { success: false, error: 'Failed to save PIN' };
+  }
+  if (!res.success) {
+    if (errEl) errEl.textContent = res.error || 'Failed to save PIN';
+    return;
+  }
+
+  closeModal();
+  renderAppLockSettings();
+  showToast(opts.isChange ? 'App PIN updated' : 'PIN lock enabled', 'success');
+}
+
+function updateAppLockTimeout() {
+  const sel = document.getElementById('cfgAppLockTimeout');
+  if (!sel || !window.AndroidAppLock || typeof window.AndroidAppLock.setTimeoutSeconds !== 'function') return;
+  const seconds = parseInt(sel.value, 10) || 0;
+  try {
+    window.AndroidAppLock.setTimeoutSeconds(seconds);
+    showToast(seconds === 0 ? 'App will lock immediately on exit' : `Auto-lock set to ${sel.options[sel.selectedIndex].text}`, 'info');
+  } catch (_) {}
+  renderAppLockSettings();
+}
+
+function togglePinBiometricOption(checkboxEl) {
+  if (!window.AndroidAppLock || typeof window.AndroidAppLock.setAllowBiometricWithPin !== 'function') return;
+  const allow = !!(checkboxEl && checkboxEl.checked);
+  try {
+    const res = JSON.parse(window.AndroidAppLock.setAllowBiometricWithPin(allow) || '{}');
+    showToast(res.allowBiometricWithPin ? 'Fingerprint unlock enabled with PIN' : 'Fingerprint unlock with PIN disabled', 'info');
+  } catch (_) {}
+  renderAppLockSettings();
+}
+
+function lockAppNowFromSettings() {
+  if (!window.AndroidAppLock || typeof window.AndroidAppLock.lockNow !== 'function') {
+    showToast('App Lock requires the Android app', 'warning');
+    return;
+  }
+  window.AndroidAppLock.lockNow();
+}
+
+function loadThemePref() {
+  let saved = 'default';
+  try {
+    const raw = localStorage.getItem(THEME_STORAGE_KEY);
+    if (raw && APP_THEMES[raw]) {
+      saved = raw;
+    } else if (window.AndroidTheme && typeof window.AndroidTheme.getTheme === 'function') {
+      const nativeTheme = window.AndroidTheme.getTheme();
+      if (nativeTheme && APP_THEMES[nativeTheme]) saved = nativeTheme;
+    }
+  } catch (_) {}
+  applyTheme(saved, { persist: false, notify: false });
+}
+
+function applyTheme(themeId, options = {}) {
+  const validId = APP_THEMES[themeId] ? themeId : 'default';
+  appState.theme = validId;
+  document.documentElement.setAttribute('data-theme', validId);
+
+  if (options.persist !== false) {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, validId);
+    } catch (_) {}
+  }
+
+  if (window.AndroidTheme && typeof window.AndroidTheme.setTheme === 'function') {
+    try {
+      window.AndroidTheme.setTheme(validId);
+    } catch (_) {}
+  }
+
+  renderSettingsThemeUI();
+
+  if (options.notify) {
+    const meta = APP_THEMES[validId];
+    showToast(`Theme switched to ${meta.label}`, 'success');
+  }
+}
+
+function selectAppTheme(themeId) {
+  if (!APP_THEMES[themeId]) return;
+  if (appState.theme === themeId) {
+    renderSettingsThemeUI();
+    return;
+  }
+  applyTheme(themeId, { persist: true, notify: true });
+}
+
+function renderSettingsThemeUI() {
+  const activeId = APP_THEMES[appState.theme] ? appState.theme : 'default';
+  const badge = document.getElementById('activeThemeBadge');
+  if (badge) {
+    badge.textContent = APP_THEMES[activeId].label;
+  }
+  Object.keys(APP_THEMES).forEach(id => {
+    const btn = document.getElementById(`themeOpt-${id}`);
+    if (!btn) return;
+    const isActive = id === activeId;
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-checked', isActive ? 'true' : 'false');
+  });
+}
+
 function confirmClearLocalVaults() {
   showConfirmModal({
     title: 'Reset Local Vaults',

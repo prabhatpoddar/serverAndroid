@@ -6,9 +6,17 @@ Android companion app for ServerCTL (`com.spacetotech.serverctl`), using a WebVi
 
 - Android SDK (`ANDROID_HOME`, defaults to `$HOME/Library/Android/sdk`)
 - JDK 17
-- Gradle (8.x)
+- Gradle (8.x+)
 
-## Build
+## Versioning & Build
+
+App version (`versionCode` and `versionName`) is resolved automatically in `app/build.gradle`:
+
+- From an exact semver git tag on `HEAD` (e.g. `v1.2.0` -> `1.2.0`)
+- Or automatically incremented from the latest `vX.Y.Z` tag + commits ahead (or `1.0.<commitCount>` before the first semver tag)
+- Or explicitly overridden with `-PversionName=1.2.0 -PversionCode=20`
+
+Build the versioned release APK (`ServerCTL-v<version>.apk`):
 
 ```bash
 make apk
@@ -17,12 +25,12 @@ make apk
 Or run Gradle directly:
 
 ```bash
-gradle assembleDebug
+gradle assembleRelease   # outputs app/build/outputs/apk/release/ServerCTL-v<version>.apk
+gradle assembleDebug     # outputs app/build/outputs/apk/debug/ServerCTL-v<version>-debug.apk
 ```
 
-The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk` (and copied to `ServerCTL-v1.0.0.apk` when using `make apk`).
+For production release signing, supply `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` (as Gradle properties, environment variables, or GitHub Actions secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`). If omitted, release builds fall back to the local debug signing key so generated APKs remain installable.
 
 ## License
 
 Licensed under the [MIT License](LICENSE).
-# serverAndroid

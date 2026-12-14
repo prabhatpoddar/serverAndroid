@@ -4,6 +4,20 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>OpsDeck Mobile</title>
+  <script>
+    (function() {
+      try {
+        var t = localStorage.getItem('ops_theme_v1');
+        if (t === 'dark' || t === 'light' || t === 'default') {
+          document.documentElement.setAttribute('data-theme', t);
+        } else {
+          document.documentElement.setAttribute('data-theme', 'default');
+        }
+      } catch (e) {
+        document.documentElement.setAttribute('data-theme', 'default');
+      }
+    })();
+  </script>
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -725,7 +739,7 @@
             </span>
             <div class="more-row-meta">
               <div class="more-tile-title">Settings</div>
-              <div class="more-tile-sub">Polling, servers, backups, utilities &amp; session</div>
+              <div class="more-tile-sub">Theme, App Lock, polling, servers &amp; session</div>
             </div>
             <svg class="more-row-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg>
           </button>
@@ -842,6 +856,51 @@
 
           <!-- 7. Settings Panel -->
           <div id="morePanel-settings" class="more-feature-panel" style="display: none;">
+            <div class="card glass-card" id="themeSettingsCard">
+              <div class="section-card-header">
+                <span class="card-title">Appearance &amp; Theme</span>
+                <span class="badge badge-online" id="activeThemeBadge">Default</span>
+              </div>
+              <p class="mono-sub" style="margin-bottom:10px;">Choose how OpsDeck looks across dashboards, terminal, and logs.</p>
+              <div class="theme-options-grid" role="radiogroup" aria-label="App Theme">
+                <button type="button" class="theme-option-btn active" id="themeOpt-default" data-theme-choice="default" onclick="selectAppTheme('default')" role="radio" aria-checked="true">
+                  <div class="theme-preview-swatch theme-swatch-default" aria-hidden="true">
+                    <span class="swatch-topbar"></span>
+                    <span class="swatch-card"></span>
+                    <span class="swatch-accent"></span>
+                  </div>
+                  <div class="theme-option-meta">
+                    <span class="theme-option-title">Default</span>
+                    <span class="theme-option-sub">Midnight Slate</span>
+                  </div>
+                </button>
+
+                <button type="button" class="theme-option-btn" id="themeOpt-dark" data-theme-choice="dark" onclick="selectAppTheme('dark')" role="radio" aria-checked="false">
+                  <div class="theme-preview-swatch theme-swatch-dark" aria-hidden="true">
+                    <span class="swatch-topbar"></span>
+                    <span class="swatch-card"></span>
+                    <span class="swatch-accent"></span>
+                  </div>
+                  <div class="theme-option-meta">
+                    <span class="theme-option-title">Full Dark</span>
+                    <span class="theme-option-sub">Pitch Black</span>
+                  </div>
+                </button>
+
+                <button type="button" class="theme-option-btn" id="themeOpt-light" data-theme-choice="light" onclick="selectAppTheme('light')" role="radio" aria-checked="false">
+                  <div class="theme-preview-swatch theme-swatch-light" aria-hidden="true">
+                    <span class="swatch-topbar"></span>
+                    <span class="swatch-card"></span>
+                    <span class="swatch-accent"></span>
+                  </div>
+                  <div class="theme-option-meta">
+                    <span class="theme-option-title">White</span>
+                    <span class="theme-option-sub">Clean Light</span>
+                  </div>
+                </button>
+              </div>
+            </div>
+
             <div class="card glass-card">
               <span class="card-title">Application Telemetry</span>
               <div class="pref-row">
@@ -853,6 +912,73 @@
                   <option value="30">30 Seconds</option>
                   <option value="0">Manual Only</option>
                 </select>
+              </div>
+            </div>
+
+            <div class="card glass-card" id="appLockSettingsCard">
+              <div class="section-card-header">
+                <span class="card-title">App Lock &amp; Security</span>
+                <span class="badge badge-muted" id="appLockStatusBadge">Off</span>
+              </div>
+              <p class="mono-sub" style="margin-bottom:10px;">Protect saved servers, vaults, and SSH sessions with a PIN, fingerprint, or your device screen lock.</p>
+
+              <div class="pref-row">
+                <span>Enable App Lock</span>
+                <label class="toggle-switch">
+                  <input type="checkbox" id="cfgAppLockToggle" onchange="handleAppLockToggle(this)">
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div class="applock-methods-grid" id="appLockMethodsGrid">
+                <button type="button" class="applock-method-btn" id="appLockMethodPin" onclick="selectAppLockMethod('pin')">
+                  <div class="applock-method-head">
+                    <span class="applock-method-title">PIN</span>
+                    <span class="applock-method-tag" id="appLockTagPin">4–6 digits</span>
+                  </div>
+                  <span class="applock-method-sub">Custom app passcode</span>
+                </button>
+
+                <button type="button" class="applock-method-btn" id="appLockMethodFingerprint" onclick="selectAppLockMethod('fingerprint')">
+                  <div class="applock-method-head">
+                    <span class="applock-method-title">Fingerprint</span>
+                    <span class="applock-method-tag" id="appLockTagFingerprint">Biometric</span>
+                  </div>
+                  <span class="applock-method-sub" id="appLockFingerprintSub">Device sensor</span>
+                </button>
+
+                <button type="button" class="applock-method-btn" id="appLockMethodScreenLock" onclick="selectAppLockMethod('screen_lock')">
+                  <div class="applock-method-head">
+                    <span class="applock-method-title">Screen Lock</span>
+                    <span class="applock-method-tag" id="appLockTagScreenLock">System</span>
+                  </div>
+                  <span class="applock-method-sub" id="appLockScreenLockSub">Phone PIN / pattern</span>
+                </button>
+              </div>
+
+              <div id="appLockActiveControls" style="display: none; margin-top: 6px;">
+                <div class="pref-row" id="appLockPinBiometricRow" style="display: none;">
+                  <span>Unlock with Fingerprint too</span>
+                  <label class="toggle-switch">
+                    <input type="checkbox" id="cfgPinBiometricToggle" onchange="togglePinBiometricOption(this)">
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div class="pref-row">
+                  <span>Auto-Lock Timing</span>
+                  <select class="form-select-sm" id="cfgAppLockTimeout" onchange="updateAppLockTimeout()">
+                    <option value="0">Immediately</option>
+                    <option value="30">After 30s</option>
+                    <option value="60">After 1 min</option>
+                    <option value="300">After 5 min</option>
+                  </select>
+                </div>
+
+                <div class="btn-group" style="margin-top: 10px; flex-wrap: wrap;">
+                  <button type="button" class="btn btn-sm btn-secondary" id="btnChangeAppPin" onclick="openChangePinModal()" style="display: none;">Change PIN</button>
+                  <button type="button" class="btn btn-sm btn-secondary" onclick="lockAppNowFromSettings()">Lock App Now</button>
+                </div>
               </div>
             </div>
 

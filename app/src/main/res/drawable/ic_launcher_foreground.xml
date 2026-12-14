@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Subtle central ambient aura behind the server blades -->
+    <path android:pathData="M54,54 m-34,0 a34,34 0 1,0 68,0 a34,34 0 1,0 -68,0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="54"
+                android:gradientRadius="34"
+                android:type="radial">
+                <item android:color="#3022D3EE" android:offset="0.0" />
+                <item android:color="#1C6366F1" android:offset="0.55" />
+                <item android:color="#00090E1A" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- TOP SERVER RACK BLADE (x: 31..77, y: 34..51 -> corner dist from 54,54 is ~30.5dp < 33dp safe zone) -->
+    <path android:pathData="M34.5,34 L73.5,34 A3.5,3.5 0 0,1 77,37.5 L77,47.5 A3.5,3.5 0 0,1 73.5,51 L34.5,51 A3.5,3.5 0 0,1 31,47.5 L31,37.5 A3.5,3.5 0 0,1 34.5,34 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="77"
+                android:endY="51"
+                android:startX="31"
+                android:startY="34"
+                android:type="linear">
+                <item android:color="#FF16223C" android:offset="0.0" />
+                <item android:color="#FF0C1324" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M34.5,34 L73.5,34 A3.5,3.5 0 0,1 77,37.5 L77,47.5 A3.5,3.5 0 0,1 73.5,51 L34.5,51 A3.5,3.5 0 0,1 31,47.5 L31,37.5 A3.5,3.5 0 0,1 34.5,34 Z"
+        android:strokeWidth="2.2">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="77"
+                android:endY="51"
+                android:startX="31"
+                android:startY="34"
+                android:type="linear">
+                <item android:color="#FF22D3EE" android:offset="0.0" />
+                <item android:color="#FF6366F1" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Top blade: online status LED (emerald glow + bright core) -->
+    <path
+        android:fillColor="#4810B981"
+        android:pathData="M38,42.5 m-3.6,0 a3.6,3.6 0 1,0 7.2,0 a3.6,3.6 0 1,0 -7.2,0" />
+    <path
+        android:fillColor="#FF10B981"
+        android:pathData="M38,42.5 m-2.1,0 a2.1,2.1 0 1,0 4.2,0 a2.1,2.1 0 1,0 -4.2,0" />
+
+    <!-- Top blade: secondary indicator dot -->
+    <path
+        android:fillColor="#FF38BDF8"
+        android:pathData="M44.5,42.5 m-1.4,0 a1.4,1.4 0 1,0 2.8,0 a1.4,1.4 0 1,0 -2.8,0" />
+
+    <!-- Top blade: telemetry activity bars -->
+    <path
+        android:fillColor="#7722D3EE"
+        android:pathData="M57,40 L59.5,40 L59.5,45.5 L57,45.5 Z" />
+    <path
+        android:fillColor="#FF22D3EE"
+        android:pathData="M61.5,38 L64,38 L64,45.5 L61.5,45.5 Z" />
+    <path
+        android:fillColor="#FF818CF8"
+        android:pathData="M66,40.5 L68.5,40.5 L68.5,45.5 L66,45.5 Z" />
+    <path
+        android:fillColor="#FF6366F1"
+        android:pathData="M70.5,39 L73,39 L73,45.5 L70.5,45.5 Z" />
+
+    <!-- BOTTOM SERVER / SSH TERMINAL BLADE (x: 31..77, y: 57..74 -> corner dist ~30.5dp < 33dp safe zone) -->
+    <path android:pathData="M34.5,57 L73.5,57 A3.5,3.5 0 0,1 77,60.5 L77,70.5 A3.5,3.5 0 0,1 73.5,74 L34.5,74 A3.5,3.5 0 0,1 31,70.5 L31,60.5 A3.5,3.5 0 0,1 34.5,57 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="77"
+                android:endY="74"
+                android:startX="31"
+                android:startY="57"
+                android:type="linear">
+                <item android:color="#FF16223C" android:offset="0.0" />
+                <item android:color="#FF0C1324" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M34.5,57 L73.5,57 A3.5,3.5 0 0,1 77,60.5 L77,70.5 A3.5,3.5 0 0,1 73.5,74 L34.5,74 A3.5,3.5 0 0,1 31,70.5 L31,60.5 A3.5,3.5 0 0,1 34.5,57 Z"
+        android:strokeWidth="2.2">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="77"
+                android:endY="74"
+                android:startX="31"
+                android:startY="57"
+                android:type="linear">
+                <item android:color="#FF06B6D4" android:offset="0.0" />
+                <item android:color="#FF8B5CF6" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Bottom blade: SSH terminal chevron ">_" -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M36.5,61.8 L41.5,65.5 L36.5,69.2"
+        android:strokeColor="#FF22D3EE"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.3" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M44.2,69.2 L49.5,69.2"
+        android:strokeColor="#FFA5B4FC"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.3" />
+
+    <!-- Bottom blade: rack pulse / status pill -->
+    <path
+        android:pathData="M60.5,64 L71.5,64 A1.5,1.5 0 0,1 73,65.5 L73,65.5 A1.5,1.5 0 0,1 71.5,67 L60.5,67 A1.5,1.5 0 0,1 59,65.5 L59,65.5 A1.5,1.5 0 0,1 60.5,64 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="73"
+                android:endY="65.5"
+                android:startX="59"
+                android:startY="65.5"
+                android:type="linear">
+                <item android:color="#FF22D3EE" android:offset="0.0" />
+                <item android:color="#FF818CF8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

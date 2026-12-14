@@ -2,25 +2,47 @@ package com.spacetotech.serverctl;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.KeyguardManager;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.OpenableColumns;
 import android.util.Base64;
+import android.util.TypedValue;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
+import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.biometric.BiometricManager;
+import androidx.biometric.BiometricPrompt;
+import androidx.core.content.ContextCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.jcraft.jsch.ChannelExec;
 import com.jcraft.jsch.JSch;
@@ -46,16 +68,52 @@ import java.util.concurrent.Executors;
 public class MainActivity extends AppCompatActivity {
 
     private static final int MAX_BACKUP_BYTES = 25 * 1024 * 1024;
+    private static final String THEME_PREFS_NAME = "opsdeck_ui_prefs";
+    private static final String KEY_APP_THEME = "app_theme";
 
     private WebView webView;
     private SSHBridge sshBridge;
     private BackupBridge backupBridge;
+    private AppLockBridge appLockBridge;
+    private ThemeBridge themeBridge;
     private ValueCallback<Uri[]> filePathCallback;
     private ActivityResultLauncher<Intent> fileChooserLauncher;
+    private ActivityResultLauncher<Intent> screenLockLauncher;
     private final Object pendingBackupLock = new Object();
     private String pendingBackupBase64;
     private String pendingBackupFileName;
     private boolean webPageLoaded = false;
+
+    // App Lock State & Views
+    private AppLockHelper appLockHelper;
+    private View appLockOverlay;
+    private ImageView lockHeroIcon;
+    private TextView lockTitleText;
+    private TextView lockSubtitleText;
+    private View lockPinSection;
+    private LinearLayout pinDotsContainer;
+    private TextView lockPinStatusText;
+    private View pinKeyBiometric;
+    private View lockNativePromptSection;
+    private TextView lockNativeStatusText;
+    private Button btnUnlockNative;
+    private Button btnUnlockFallback;
+
+    private final StringBuilder enteredPin = new StringBuilder();
+    private final Handler lockUiHandler = new Handler(Looper.getMainLooper());
+    private Runnable lockoutCountdownRunnable;
+    private boolean isAppLocked = false;
+    private boolean hasAutoPromptedForCurrentLock = false;
+    private boolean promptActive = false;
+    private boolean suppressBackgroundLock = false;
+    private long lastBackgroundElapsedMs = 0L;
+    private long settingsAuthValidUntilElapsed = 0L;
+    private AuthActionCallback pendingScreenLockCallback;
+
+    private interface AuthActionCallback {
+        void onSuccess();
+        void onFailure(String errorMessage, boolean cancelled);
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -63,9 +121,34 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
+        appLockHelper = new AppLockHelper(this);
+        initAppLockViews();
+        updateSecureWindowFlag();
+
+        screenLockLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                result -> {
+                    promptActive = false;
+                    suppressBackgroundLock = false;
+                    lastBackgroundElapsedMs = 0L;
+                    AuthActionCallback callback = pendingScreenLockCallback;
+                    pendingScreenLockCallback = null;
+                    if (callback == null) {
+                        return;
+                    }
+                    if (result.getResultCode() == Activity.RESULT_OK) {
+                        callback.onSuccess();
+                    } else {
+                        callback.onFailure("Screen lock authentication cancelled", true);
+                    }
+                }
+        );
+
         fileChooserLauncher = registerForActivityResult(
                 new ActivityResultContracts.StartActivityForResult(),
                 result -> {
+                    suppressBackgroundLock = false;
+                    lastBackgroundElapsedMs = 0L;
                     if (filePathCallback == null) {
                         return;
                     }
@@ -113,6 +196,13 @@ public class MainActivity extends AppCompatActivity {
         backupBridge = new BackupBridge();
         webView.addJavascriptInterface(backupBridge, "AndroidBackup");
 
+        appLockBridge = new AppLockBridge();
+        webView.addJavascriptInterface(appLockBridge, "AndroidAppLock");
+
+        themeBridge = new ThemeBridge();
+        webView.addJavascriptInterface(themeBridge, "AndroidTheme");
+        applyNativeTheme(getSavedNativeTheme());
+
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView view, String url) {
@@ -138,9 +228,11 @@ public class MainActivity extends AppCompatActivity {
                 }
 
                 try {
+                    suppressBackgroundLock = true;
                     fileChooserLauncher.launch(intent);
                     return true;
                 } catch (Exception e) {
+                    suppressBackgroundLock = false;
                     if (filePathCallback != null) {
                         filePathCallback.onReceiveValue(null);
                         filePathCallback = null;
@@ -153,6 +245,10 @@ public class MainActivity extends AppCompatActivity {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
+                if (isAppLocked) {
+                    moveTaskToBack(true);
+                    return;
+                }
                 if (webView != null && webPageLoaded) {
                     final OnBackPressedCallback callback = this;
                     webView.evaluateJavascript(
@@ -178,8 +274,37 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
+        if (appLockHelper.isEnabled()) {
+            lockApp(false);
+        }
+
         handleIncomingIntent(getIntent());
         webView.loadUrl("file:///android_asset/www/index.html");
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (!isAppLocked && appLockHelper.shouldLockOnForeground(lastBackgroundElapsedMs, SystemClock.elapsedRealtime())) {
+            lockApp(false);
+        }
+        lastBackgroundElapsedMs = 0L;
+
+        if (isAppLocked && !hasAutoPromptedForCurrentLock && !promptActive) {
+            hasAutoPromptedForCurrentLock = true;
+            if (appLockOverlay != null) {
+                appLockOverlay.post(this::triggerAutoUnlockPromptIfApplicable);
+            }
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (!suppressBackgroundLock && !isChangingConfigurations()) {
+            lastBackgroundElapsedMs = SystemClock.elapsedRealtime();
+            hasAutoPromptedForCurrentLock = false;
+        }
     }
 
     @Override
@@ -285,6 +410,81 @@ public class MainActivity extends AppCompatActivity {
         return name.trim();
     }
 
+    private String normalizeThemeId(String themeId) {
+        if ("dark".equals(themeId) || "light".equals(themeId)) {
+            return themeId;
+        }
+        return "default";
+    }
+
+    private String getSavedNativeTheme() {
+        SharedPreferences prefs = getSharedPreferences(THEME_PREFS_NAME, Context.MODE_PRIVATE);
+        return normalizeThemeId(prefs.getString(KEY_APP_THEME, "default"));
+    }
+
+    private void applyNativeTheme(String themeId) {
+        String normalized = normalizeThemeId(themeId);
+        int bgColor;
+        if ("dark".equals(normalized)) {
+            bgColor = Color.parseColor("#000000");
+        } else if ("light".equals(normalized)) {
+            bgColor = Color.parseColor("#f4f6fa");
+        } else {
+            bgColor = Color.parseColor("#090e1a");
+        }
+        if (webView != null) {
+            webView.setBackgroundColor(bgColor);
+        }
+        if (!isAppLocked) {
+            applySystemBarsForTheme(normalized);
+        }
+    }
+
+    private void applySystemBarsForTheme(String themeId) {
+        String normalized = normalizeThemeId(themeId);
+        int statusColor;
+        int navColor;
+        boolean lightIcons;
+        if ("dark".equals(normalized)) {
+            statusColor = Color.parseColor("#000000");
+            navColor = Color.parseColor("#000000");
+            lightIcons = false;
+        } else if ("light".equals(normalized)) {
+            statusColor = Color.parseColor("#ffffff");
+            navColor = Color.parseColor("#ffffff");
+            lightIcons = true;
+        } else {
+            statusColor = Color.parseColor("#090e1a");
+            navColor = Color.parseColor("#090e1a");
+            lightIcons = false;
+        }
+
+        getWindow().setStatusBarColor(statusColor);
+        getWindow().setNavigationBarColor(navColor);
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        if (controller != null) {
+            controller.setAppearanceLightStatusBars(lightIcons);
+            controller.setAppearanceLightNavigationBars(lightIcons);
+        }
+    }
+
+    public class ThemeBridge {
+        @JavascriptInterface
+        public String getTheme() {
+            return getSavedNativeTheme();
+        }
+
+        @JavascriptInterface
+        public void setTheme(String themeId) {
+            final String normalized = normalizeThemeId(themeId);
+            getSharedPreferences(THEME_PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_APP_THEME, normalized)
+                    .apply();
+            runOnUiThread(() -> applyNativeTheme(normalized));
+        }
+    }
+
     public class BackupBridge {
         @JavascriptInterface
         public String parseBackupBase64(String base64Data, String password) {
@@ -327,10 +527,828 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        stopLockoutCountdown();
         if (sshBridge != null) {
             sshBridge.shutdown();
         }
         super.onDestroy();
+    }
+
+    // ========================================================================
+    // APP LOCK UI, BIOMETRIC / SCREEN LOCK & JS BRIDGE
+    // ========================================================================
+
+    private void initAppLockViews() {
+        appLockOverlay = findViewById(R.id.appLockOverlay);
+        lockHeroIcon = findViewById(R.id.lockHeroIcon);
+        lockTitleText = findViewById(R.id.lockTitleText);
+        lockSubtitleText = findViewById(R.id.lockSubtitleText);
+        lockPinSection = findViewById(R.id.lockPinSection);
+        pinDotsContainer = findViewById(R.id.pinDotsContainer);
+        lockPinStatusText = findViewById(R.id.lockPinStatusText);
+        pinKeyBiometric = findViewById(R.id.pinKeyBiometric);
+        lockNativePromptSection = findViewById(R.id.lockNativePromptSection);
+        lockNativeStatusText = findViewById(R.id.lockNativeStatusText);
+        btnUnlockNative = findViewById(R.id.btnUnlockNative);
+        btnUnlockFallback = findViewById(R.id.btnUnlockFallback);
+
+        int[] digitIds = {
+                R.id.pinKey0, R.id.pinKey1, R.id.pinKey2, R.id.pinKey3, R.id.pinKey4,
+                R.id.pinKey5, R.id.pinKey6, R.id.pinKey7, R.id.pinKey8, R.id.pinKey9
+        };
+        for (int i = 0; i < digitIds.length; i++) {
+            final char digit = (char) ('0' + i);
+            View keyView = findViewById(digitIds[i]);
+            if (keyView != null) {
+                keyView.setOnClickListener(v -> onPinDigitPressed(digit, v));
+            }
+        }
+
+        View backspaceKey = findViewById(R.id.pinKeyBackspace);
+        if (backspaceKey != null) {
+            backspaceKey.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                if (enteredPin.length() > 0) {
+                    enteredPin.deleteCharAt(enteredPin.length() - 1);
+                    updatePinDots(false);
+                }
+            });
+        }
+
+        if (pinKeyBiometric != null) {
+            pinKeyBiometric.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                promptBiometricForUnlock();
+            });
+        }
+
+        if (btnUnlockNative != null) {
+            btnUnlockNative.setOnClickListener(v -> {
+                String mode = appLockHelper.getMode();
+                if (AppLockHelper.MODE_SCREEN_LOCK.equals(mode)) {
+                    promptScreenLockForUnlock();
+                } else {
+                    promptBiometricForUnlock();
+                }
+            });
+        }
+
+        if (btnUnlockFallback != null) {
+            btnUnlockFallback.setOnClickListener(v -> promptScreenLockForUnlock());
+        }
+    }
+
+    private void updateSecureWindowFlag() {
+        if (appLockHelper != null && appLockHelper.isEnabled()) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
+    }
+
+    private void hideSoftKeyboard() {
+        View current = getCurrentFocus();
+        if (current == null && webView != null) {
+            current = webView;
+        }
+        if (current != null) {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.hideSoftInputFromWindow(current.getWindowToken(), 0);
+            }
+            current.clearFocus();
+        }
+    }
+
+    private void lockApp(boolean autoPromptNow) {
+        if (appLockHelper == null || !appLockHelper.isEnabled()) {
+            return;
+        }
+        isAppLocked = true;
+        hasAutoPromptedForCurrentLock = false;
+        enteredPin.setLength(0);
+        stopLockoutCountdown();
+        hideSoftKeyboard();
+
+        if (webView != null) {
+            webView.setVisibility(View.INVISIBLE);
+        }
+        if (appLockOverlay != null) {
+            appLockOverlay.setVisibility(View.VISIBLE);
+        }
+        applySystemBarsForTheme("default");
+
+        String mode = appLockHelper.getMode();
+        if (AppLockHelper.MODE_PIN.equals(mode)) {
+            int pinLength = appLockHelper.getPinLength();
+            if (lockHeroIcon != null) lockHeroIcon.setImageResource(R.drawable.ic_lock_shield);
+            if (lockTitleText != null) lockTitleText.setText("OpsDeck Locked");
+            if (lockSubtitleText != null) {
+                lockSubtitleText.setText("Enter your " + pinLength + "-digit PIN to unlock");
+            }
+            if (lockPinSection != null) lockPinSection.setVisibility(View.VISIBLE);
+            if (lockNativePromptSection != null) lockNativePromptSection.setVisibility(View.GONE);
+            rebuildPinDots(pinLength);
+            updatePinDots(false);
+            if (pinKeyBiometric != null) {
+                boolean showBio = appLockHelper.isAllowBiometricWithPin() && isBiometricAvailable();
+                pinKeyBiometric.setVisibility(showBio ? View.VISIBLE : View.INVISIBLE);
+            }
+            int lockoutSec = appLockHelper.getLockoutRemainingSeconds(System.currentTimeMillis());
+            if (lockoutSec > 0) {
+                startLockoutCountdown();
+            } else if (lockPinStatusText != null) {
+                lockPinStatusText.setText("");
+            }
+        } else if (AppLockHelper.MODE_FINGERPRINT.equals(mode)) {
+            if (lockHeroIcon != null) lockHeroIcon.setImageResource(R.drawable.ic_fingerprint);
+            if (lockTitleText != null) lockTitleText.setText("OpsDeck Locked");
+            if (lockSubtitleText != null) lockSubtitleText.setText("Verify fingerprint to unlock");
+            if (lockPinSection != null) lockPinSection.setVisibility(View.GONE);
+            if (lockNativePromptSection != null) lockNativePromptSection.setVisibility(View.VISIBLE);
+            if (btnUnlockNative != null) btnUnlockNative.setText("Unlock with Fingerprint");
+
+            boolean bioReady = isBiometricAvailable();
+            if (lockNativeStatusText != null) {
+                lockNativeStatusText.setText(bioReady
+                        ? "Confirm your fingerprint to access servers"
+                        : getBiometricStatusMessage());
+            }
+            if (btnUnlockFallback != null) {
+                btnUnlockFallback.setVisibility(!bioReady && isDeviceSecure() ? View.VISIBLE : View.GONE);
+            }
+        } else {
+            if (lockHeroIcon != null) lockHeroIcon.setImageResource(R.drawable.ic_screen_lock);
+            if (lockTitleText != null) lockTitleText.setText("OpsDeck Locked");
+            if (lockSubtitleText != null) lockSubtitleText.setText("Use your device screen lock to continue");
+            if (lockPinSection != null) lockPinSection.setVisibility(View.GONE);
+            if (lockNativePromptSection != null) lockNativePromptSection.setVisibility(View.VISIBLE);
+            if (btnUnlockNative != null) btnUnlockNative.setText("Unlock with Screen Lock");
+            if (btnUnlockFallback != null) btnUnlockFallback.setVisibility(View.GONE);
+            if (lockNativeStatusText != null) {
+                lockNativeStatusText.setText(isDeviceSecure()
+                        ? "Confirm your device PIN, pattern, or password"
+                        : "Set a screen lock in Android Settings to authenticate");
+            }
+        }
+
+        if (autoPromptNow && !promptActive && appLockOverlay != null) {
+            hasAutoPromptedForCurrentLock = true;
+            appLockOverlay.post(this::triggerAutoUnlockPromptIfApplicable);
+        }
+    }
+
+    private void unlockApp() {
+        stopLockoutCountdown();
+        enteredPin.setLength(0);
+        isAppLocked = false;
+        hasAutoPromptedForCurrentLock = false;
+        if (appLockOverlay != null) {
+            appLockOverlay.setVisibility(View.GONE);
+        }
+        if (webView != null) {
+            webView.setVisibility(View.VISIBLE);
+            if (webPageLoaded) {
+                webView.evaluateJavascript("window.__onAppLockUnlocked && window.__onAppLockUnlocked();", null);
+            }
+        }
+        applyNativeTheme(getSavedNativeTheme());
+    }
+
+    private void triggerAutoUnlockPromptIfApplicable() {
+        if (!isAppLocked || promptActive || appLockHelper == null) {
+            return;
+        }
+        String mode = appLockHelper.getMode();
+        if (AppLockHelper.MODE_FINGERPRINT.equals(mode)) {
+            if (isBiometricAvailable()) {
+                promptBiometricForUnlock();
+            }
+        } else if (AppLockHelper.MODE_SCREEN_LOCK.equals(mode)) {
+            if (isDeviceSecure()) {
+                promptScreenLockForUnlock();
+            }
+        } else if (AppLockHelper.MODE_PIN.equals(mode)
+                && appLockHelper.isAllowBiometricWithPin()
+                && isBiometricAvailable()
+                && appLockHelper.getLockoutRemainingSeconds(System.currentTimeMillis()) == 0) {
+            promptBiometricForUnlock();
+        }
+    }
+
+    private void rebuildPinDots(int count) {
+        if (pinDotsContainer == null) {
+            return;
+        }
+        pinDotsContainer.removeAllViews();
+        int sizePx = Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, 14f, getResources().getDisplayMetrics()));
+        int marginPx = Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, 8f, getResources().getDisplayMetrics()));
+        for (int i = 0; i < count; i++) {
+            View dot = new View(this);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(sizePx, sizePx);
+            lp.setMargins(marginPx, 0, marginPx, 0);
+            dot.setLayoutParams(lp);
+            dot.setBackgroundResource(R.drawable.bg_pin_dot_empty);
+            pinDotsContainer.addView(dot);
+        }
+    }
+
+    private void updatePinDots(boolean errorState) {
+        if (pinDotsContainer == null) {
+            return;
+        }
+        int total = pinDotsContainer.getChildCount();
+        int filled = enteredPin.length();
+        for (int i = 0; i < total; i++) {
+            View dot = pinDotsContainer.getChildAt(i);
+            if (errorState) {
+                dot.setBackgroundResource(R.drawable.bg_pin_dot_error);
+            } else if (i < filled) {
+                dot.setBackgroundResource(R.drawable.bg_pin_dot_filled);
+            } else {
+                dot.setBackgroundResource(R.drawable.bg_pin_dot_empty);
+            }
+        }
+    }
+
+    private void onPinDigitPressed(char digit, View keyView) {
+        if (!isAppLocked || appLockHelper == null) {
+            return;
+        }
+        keyView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+
+        int lockoutSec = appLockHelper.getLockoutRemainingSeconds(System.currentTimeMillis());
+        if (lockoutSec > 0) {
+            startLockoutCountdown();
+            return;
+        }
+
+        int targetLen = appLockHelper.getPinLength();
+        if (enteredPin.length() >= targetLen) {
+            return;
+        }
+        enteredPin.append(digit);
+        if (lockPinStatusText != null) {
+            lockPinStatusText.setText("");
+        }
+        updatePinDots(false);
+
+        if (enteredPin.length() == targetLen) {
+            String candidate = enteredPin.toString();
+            AppLockHelper.PinCheckResult result = appLockHelper.checkPin(candidate, System.currentTimeMillis());
+            if (result.success) {
+                unlockApp();
+            } else {
+                keyView.performHapticFeedback(HapticFeedbackConstants.REJECT);
+                updatePinDots(true);
+                enteredPin.setLength(0);
+                if (lockPinStatusText != null) {
+                    lockPinStatusText.setText(result.error);
+                }
+                if (result.lockoutRemainingSeconds > 0) {
+                    startLockoutCountdown();
+                }
+                lockUiHandler.postDelayed(() -> {
+                    if (isAppLocked && enteredPin.length() == 0) {
+                        updatePinDots(false);
+                    }
+                }, 420);
+            }
+        }
+    }
+
+    private void startLockoutCountdown() {
+        stopLockoutCountdown();
+        lockoutCountdownRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (!isAppLocked || appLockHelper == null) {
+                    return;
+                }
+                int remaining = appLockHelper.getLockoutRemainingSeconds(System.currentTimeMillis());
+                if (remaining > 0) {
+                    if (lockPinStatusText != null) {
+                        lockPinStatusText.setText("Too many attempts. Try again in " + remaining + "s");
+                    }
+                    lockUiHandler.postDelayed(this, 1000L);
+                } else {
+                    if (lockPinStatusText != null) {
+                        lockPinStatusText.setText("");
+                    }
+                }
+            }
+        };
+        lockUiHandler.post(lockoutCountdownRunnable);
+    }
+
+    private void stopLockoutCountdown() {
+        if (lockoutCountdownRunnable != null) {
+            lockUiHandler.removeCallbacks(lockoutCountdownRunnable);
+            lockoutCountdownRunnable = null;
+        }
+    }
+
+    private boolean isBiometricAvailable() {
+        int res = BiometricManager.from(this).canAuthenticate(
+                BiometricManager.Authenticators.BIOMETRIC_STRONG | BiometricManager.Authenticators.BIOMETRIC_WEAK
+        );
+        return res == BiometricManager.BIOMETRIC_SUCCESS;
+    }
+
+    private String getBiometricStatusMessage() {
+        int res = BiometricManager.from(this).canAuthenticate(
+                BiometricManager.Authenticators.BIOMETRIC_STRONG | BiometricManager.Authenticators.BIOMETRIC_WEAK
+        );
+        switch (res) {
+            case BiometricManager.BIOMETRIC_SUCCESS:
+                return "Fingerprint / biometric ready";
+            case BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED:
+                return "No fingerprint enrolled in Android Settings";
+            case BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE:
+                return "No biometric hardware on this device";
+            case BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE:
+                return "Biometric hardware temporarily unavailable";
+            default:
+                return "Biometric authentication unavailable";
+        }
+    }
+
+    private boolean isDeviceSecure() {
+        KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+        return km != null && km.isDeviceSecure();
+    }
+
+    private void promptBiometricForUnlock() {
+        if (!isBiometricAvailable()) {
+            if (lockNativeStatusText != null) {
+                lockNativeStatusText.setText(getBiometricStatusMessage());
+            }
+            return;
+        }
+        authenticateBiometric(
+                "Unlock OpsDeck",
+                "Use your fingerprint to unlock",
+                new AuthActionCallback() {
+                    @Override
+                    public void onSuccess() {
+                        appLockHelper.resetFailedAttempts();
+                        unlockApp();
+                    }
+
+                    @Override
+                    public void onFailure(String errorMessage, boolean cancelled) {
+                        if (lockNativeStatusText != null && AppLockHelper.MODE_FINGERPRINT.equals(appLockHelper.getMode())) {
+                            lockNativeStatusText.setText(cancelled ? "Authentication cancelled. Tap below to retry." : errorMessage);
+                        } else if (lockPinStatusText != null && AppLockHelper.MODE_PIN.equals(appLockHelper.getMode()) && !cancelled) {
+                            lockPinStatusText.setText(errorMessage);
+                        }
+                    }
+                }
+        );
+    }
+
+    private void promptScreenLockForUnlock() {
+        if (!isDeviceSecure()) {
+            if (lockNativeStatusText != null) {
+                lockNativeStatusText.setText("Set a screen lock in Android Settings first");
+            }
+            return;
+        }
+        authenticateScreenLock(
+                "Unlock OpsDeck",
+                "Confirm your device screen lock",
+                new AuthActionCallback() {
+                    @Override
+                    public void onSuccess() {
+                        appLockHelper.resetFailedAttempts();
+                        unlockApp();
+                    }
+
+                    @Override
+                    public void onFailure(String errorMessage, boolean cancelled) {
+                        if (lockNativeStatusText != null) {
+                            lockNativeStatusText.setText(cancelled ? "Authentication cancelled. Tap below to retry." : errorMessage);
+                        }
+                    }
+                }
+        );
+    }
+
+    private void authenticateBiometric(String title, String subtitle, AuthActionCallback callback) {
+        if (promptActive) {
+            callback.onFailure("Authentication already in progress", false);
+            return;
+        }
+        if (!isBiometricAvailable()) {
+            callback.onFailure(getBiometricStatusMessage(), false);
+            return;
+        }
+        promptActive = true;
+        suppressBackgroundLock = true;
+        BiometricPrompt biometricPrompt = new BiometricPrompt(
+                this,
+                ContextCompat.getMainExecutor(this),
+                new BiometricPrompt.AuthenticationCallback() {
+                    @Override
+                    public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult result) {
+                        super.onAuthenticationSucceeded(result);
+                        promptActive = false;
+                        suppressBackgroundLock = false;
+                        lastBackgroundElapsedMs = 0L;
+                        callback.onSuccess();
+                    }
+
+                    @Override
+                    public void onAuthenticationError(int errorCode, @NonNull CharSequence errString) {
+                        super.onAuthenticationError(errorCode, errString);
+                        promptActive = false;
+                        suppressBackgroundLock = false;
+                        lastBackgroundElapsedMs = 0L;
+                        boolean cancelled = (errorCode == BiometricPrompt.ERROR_USER_CANCELED
+                                || errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON
+                                || errorCode == BiometricPrompt.ERROR_CANCELED);
+                        callback.onFailure(errString.toString(), cancelled);
+                    }
+
+                    @Override
+                    public void onAuthenticationFailed() {
+                        super.onAuthenticationFailed();
+                    }
+                }
+        );
+
+        BiometricPrompt.PromptInfo promptInfo = new BiometricPrompt.PromptInfo.Builder()
+                .setTitle(title)
+                .setSubtitle(subtitle)
+                .setNegativeButtonText("Cancel")
+                .setAllowedAuthenticators(
+                        BiometricManager.Authenticators.BIOMETRIC_STRONG | BiometricManager.Authenticators.BIOMETRIC_WEAK
+                )
+                .build();
+
+        try {
+            biometricPrompt.authenticate(promptInfo);
+        } catch (Exception e) {
+            promptActive = false;
+            suppressBackgroundLock = false;
+            callback.onFailure(e.getMessage() != null ? e.getMessage() : "Unable to start biometric prompt", false);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void authenticateScreenLock(String title, String subtitle, AuthActionCallback callback) {
+        if (promptActive) {
+            callback.onFailure("Authentication already in progress", false);
+            return;
+        }
+        if (!isDeviceSecure()) {
+            callback.onFailure("No device screen lock configured in Android Settings", false);
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                && BiometricManager.from(this).canAuthenticate(BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                == BiometricManager.BIOMETRIC_SUCCESS) {
+            promptActive = true;
+            suppressBackgroundLock = true;
+            BiometricPrompt biometricPrompt = new BiometricPrompt(
+                    this,
+                    ContextCompat.getMainExecutor(this),
+                    new BiometricPrompt.AuthenticationCallback() {
+                        @Override
+                        public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult result) {
+                            super.onAuthenticationSucceeded(result);
+                            promptActive = false;
+                            suppressBackgroundLock = false;
+                            lastBackgroundElapsedMs = 0L;
+                            callback.onSuccess();
+                        }
+
+                        @Override
+                        public void onAuthenticationError(int errorCode, @NonNull CharSequence errString) {
+                            super.onAuthenticationError(errorCode, errString);
+                            promptActive = false;
+                            suppressBackgroundLock = false;
+                            lastBackgroundElapsedMs = 0L;
+                            boolean cancelled = (errorCode == BiometricPrompt.ERROR_USER_CANCELED
+                                    || errorCode == BiometricPrompt.ERROR_CANCELED);
+                            callback.onFailure(errString.toString(), cancelled);
+                        }
+                    }
+            );
+            BiometricPrompt.PromptInfo promptInfo = new BiometricPrompt.PromptInfo.Builder()
+                    .setTitle(title)
+                    .setSubtitle(subtitle)
+                    .setAllowedAuthenticators(BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                    .build();
+            try {
+                biometricPrompt.authenticate(promptInfo);
+                return;
+            } catch (Exception ignored) {
+                promptActive = false;
+                suppressBackgroundLock = false;
+            }
+        }
+
+        KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+        if (km == null) {
+            callback.onFailure("Keyguard service unavailable", false);
+            return;
+        }
+        Intent intent = km.createConfirmDeviceCredentialIntent(title, subtitle);
+        if (intent == null) {
+            callback.onFailure("Screen lock prompt unavailable on this device", false);
+            return;
+        }
+        promptActive = true;
+        suppressBackgroundLock = true;
+        pendingScreenLockCallback = callback;
+        try {
+            screenLockLauncher.launch(intent);
+        } catch (Exception e) {
+            promptActive = false;
+            suppressBackgroundLock = false;
+            pendingScreenLockCallback = null;
+            callback.onFailure(e.getMessage() != null ? e.getMessage() : "Unable to open screen lock", false);
+        }
+    }
+
+    public class AppLockBridge {
+        private boolean canModifySettings() {
+            return !appLockHelper.isEnabled() || SystemClock.elapsedRealtime() <= settingsAuthValidUntilElapsed;
+        }
+
+        private void dispatchResult(String requestId, JSONObject payload) {
+            if (webView == null) {
+                return;
+            }
+            String safeId = JSONObject.quote(requestId != null ? requestId : "");
+            String safeJson = JSONObject.quote(payload != null ? payload.toString() : "{}");
+            String js = "window.__onAppLockResult && window.__onAppLockResult(" + safeId + ", " + safeJson + ");";
+            webView.post(() -> webView.evaluateJavascript(js, null));
+        }
+
+        @JavascriptInterface
+        public String getStatusJson() {
+            JSONObject res = new JSONObject();
+            try {
+                res.put("enabled", appLockHelper.isEnabled());
+                res.put("mode", appLockHelper.getMode());
+                res.put("hasPin", appLockHelper.hasPin());
+                res.put("pinLength", appLockHelper.getPinLength());
+                res.put("allowBiometricWithPin", appLockHelper.isAllowBiometricWithPin());
+                res.put("timeoutSeconds", appLockHelper.getTimeoutSeconds());
+                res.put("biometricAvailable", isBiometricAvailable());
+                res.put("biometricStatusText", getBiometricStatusMessage());
+                res.put("deviceSecure", isDeviceSecure());
+                res.put("deviceSecureStatusText", isDeviceSecure()
+                        ? "Device screen lock configured"
+                        : "Set a PIN, pattern, or password in Android Settings");
+                res.put("lockoutRemainingSeconds", appLockHelper.getLockoutRemainingSeconds(System.currentTimeMillis()));
+            } catch (Exception ignored) {
+            }
+            return res.toString();
+        }
+
+        @JavascriptInterface
+        public String verifyPin(String pin) {
+            JSONObject res = new JSONObject();
+            try {
+                AppLockHelper.PinCheckResult check = appLockHelper.checkPin(pin, System.currentTimeMillis());
+                res.put("success", check.success);
+                res.put("remainingAttempts", check.remainingAttempts);
+                res.put("lockoutRemainingSeconds", check.lockoutRemainingSeconds);
+                res.put("error", check.error);
+                if (check.success) {
+                    settingsAuthValidUntilElapsed = SystemClock.elapsedRealtime() + 60_000L;
+                }
+            } catch (Exception e) {
+                try {
+                    res.put("success", false);
+                    res.put("error", "Verification failed");
+                } catch (Exception ignored) {
+                }
+            }
+            return res.toString();
+        }
+
+        @JavascriptInterface
+        public void verifyCurrentLockAsync(String requestId) {
+            runOnUiThread(() -> {
+                String mode = appLockHelper.getMode();
+                AuthActionCallback cb = new AuthActionCallback() {
+                    @Override
+                    public void onSuccess() {
+                        settingsAuthValidUntilElapsed = SystemClock.elapsedRealtime() + 60_000L;
+                        JSONObject res = new JSONObject();
+                        try {
+                            res.put("success", true);
+                        } catch (Exception ignored) {
+                        }
+                        dispatchResult(requestId, res);
+                    }
+
+                    @Override
+                    public void onFailure(String errorMessage, boolean cancelled) {
+                        JSONObject res = new JSONObject();
+                        try {
+                            res.put("success", false);
+                            res.put("cancelled", cancelled);
+                            res.put("error", errorMessage);
+                        } catch (Exception ignored) {
+                        }
+                        dispatchResult(requestId, res);
+                    }
+                };
+
+                if (AppLockHelper.MODE_SCREEN_LOCK.equals(mode)) {
+                    authenticateScreenLock("Verify Screen Lock", "Confirm your screen lock to change App Lock settings", cb);
+                } else {
+                    authenticateBiometric("Verify Fingerprint", "Confirm your fingerprint to change App Lock settings", cb);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String setPinAndEnable(String pin, boolean allowBiometricWithPin, int timeoutSeconds) {
+            JSONObject res = new JSONObject();
+            try {
+                if (!canModifySettings()) {
+                    res.put("success", false);
+                    res.put("error", "Please verify your current lock first");
+                    return res.toString();
+                }
+                if (!AppLockHelper.isValidPinFormat(pin)) {
+                    res.put("success", false);
+                    res.put("error", "PIN must be 4 to 8 digits");
+                    return res.toString();
+                }
+                appLockHelper.setPin(pin);
+                appLockHelper.setAllowBiometricWithPin(allowBiometricWithPin && isBiometricAvailable());
+                appLockHelper.enableWithMode(AppLockHelper.MODE_PIN, timeoutSeconds);
+                settingsAuthValidUntilElapsed = 0L;
+                runOnUiThread(MainActivity.this::updateSecureWindowFlag);
+                res.put("success", true);
+            } catch (Exception e) {
+                try {
+                    res.put("success", false);
+                    res.put("error", e.getMessage() != null ? e.getMessage() : "Failed to save PIN");
+                } catch (Exception ignored) {
+                }
+            }
+            return res.toString();
+        }
+
+        @JavascriptInterface
+        public void enableBiometricLockAsync(String requestId, int timeoutSeconds) {
+            runOnUiThread(() -> {
+                if (!canModifySettings()) {
+                    JSONObject res = new JSONObject();
+                    try {
+                        res.put("success", false);
+                        res.put("error", "Please verify your current lock first");
+                    } catch (Exception ignored) {
+                    }
+                    dispatchResult(requestId, res);
+                    return;
+                }
+                authenticateBiometric(
+                        "Enable Fingerprint Lock",
+                        "Verify your fingerprint to protect OpsDeck",
+                        new AuthActionCallback() {
+                            @Override
+                            public void onSuccess() {
+                                appLockHelper.enableWithMode(AppLockHelper.MODE_FINGERPRINT, timeoutSeconds);
+                                settingsAuthValidUntilElapsed = 0L;
+                                updateSecureWindowFlag();
+                                JSONObject res = new JSONObject();
+                                try {
+                                    res.put("success", true);
+                                } catch (Exception ignored) {
+                                }
+                                dispatchResult(requestId, res);
+                            }
+
+                            @Override
+                            public void onFailure(String errorMessage, boolean cancelled) {
+                                JSONObject res = new JSONObject();
+                                try {
+                                    res.put("success", false);
+                                    res.put("cancelled", cancelled);
+                                    res.put("error", errorMessage);
+                                } catch (Exception ignored) {
+                                }
+                                dispatchResult(requestId, res);
+                            }
+                        }
+                );
+            });
+        }
+
+        @JavascriptInterface
+        public void enableScreenLockAsync(String requestId, int timeoutSeconds) {
+            runOnUiThread(() -> {
+                if (!canModifySettings()) {
+                    JSONObject res = new JSONObject();
+                    try {
+                        res.put("success", false);
+                        res.put("error", "Please verify your current lock first");
+                    } catch (Exception ignored) {
+                    }
+                    dispatchResult(requestId, res);
+                    return;
+                }
+                authenticateScreenLock(
+                        "Enable Screen Lock",
+                        "Confirm your device screen lock to protect OpsDeck",
+                        new AuthActionCallback() {
+                            @Override
+                            public void onSuccess() {
+                                appLockHelper.enableWithMode(AppLockHelper.MODE_SCREEN_LOCK, timeoutSeconds);
+                                settingsAuthValidUntilElapsed = 0L;
+                                updateSecureWindowFlag();
+                                JSONObject res = new JSONObject();
+                                try {
+                                    res.put("success", true);
+                                } catch (Exception ignored) {
+                                }
+                                dispatchResult(requestId, res);
+                            }
+
+                            @Override
+                            public void onFailure(String errorMessage, boolean cancelled) {
+                                JSONObject res = new JSONObject();
+                                try {
+                                    res.put("success", false);
+                                    res.put("cancelled", cancelled);
+                                    res.put("error", errorMessage);
+                                } catch (Exception ignored) {
+                                }
+                                dispatchResult(requestId, res);
+                            }
+                        }
+                );
+            });
+        }
+
+        @JavascriptInterface
+        public String disableLock() {
+            JSONObject res = new JSONObject();
+            try {
+                if (!canModifySettings()) {
+                    res.put("success", false);
+                    res.put("error", "Please verify your current lock first");
+                    return res.toString();
+                }
+                appLockHelper.disable();
+                settingsAuthValidUntilElapsed = 0L;
+                runOnUiThread(MainActivity.this::updateSecureWindowFlag);
+                res.put("success", true);
+            } catch (Exception e) {
+                try {
+                    res.put("success", false);
+                    res.put("error", "Failed to disable App Lock");
+                } catch (Exception ignored) {
+                }
+            }
+            return res.toString();
+        }
+
+        @JavascriptInterface
+        public String setTimeoutSeconds(int timeoutSeconds) {
+            appLockHelper.setTimeoutSeconds(timeoutSeconds);
+            JSONObject res = new JSONObject();
+            try {
+                res.put("success", true);
+                res.put("timeoutSeconds", appLockHelper.getTimeoutSeconds());
+            } catch (Exception ignored) {
+            }
+            return res.toString();
+        }
+
+        @JavascriptInterface
+        public String setAllowBiometricWithPin(boolean allow) {
+            boolean effective = allow && isBiometricAvailable();
+            appLockHelper.setAllowBiometricWithPin(effective);
+            JSONObject res = new JSONObject();
+            try {
+                res.put("success", true);
+                res.put("allowBiometricWithPin", effective);
+            } catch (Exception ignored) {
+            }
+            return res.toString();
+        }
+
+        @JavascriptInterface
+        public void lockNow() {
+            runOnUiThread(() -> {
+                if (appLockHelper.isEnabled()) {
+                    lockApp(true);
+                }
+            });
+        }
     }
 
     public static class SSHBridge {

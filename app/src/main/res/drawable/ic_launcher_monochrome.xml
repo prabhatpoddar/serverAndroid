@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Top Server Blade -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M34.5,34 L73.5,34 A3.5,3.5 0 0,1 77,37.5 L77,47.5 A3.5,3.5 0 0,1 73.5,51 L34.5,51 A3.5,3.5 0 0,1 31,47.5 L31,37.5 A3.5,3.5 0 0,1 34.5,34 Z"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="2.6" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M38,42.5 m-2.1,0 a2.1,2.1 0 1,0 4.2,0 a2.1,2.1 0 1,0 -4.2,0" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M59,40 L61.5,40 L61.5,45.5 L59,45.5 Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M64,38 L66.5,38 L66.5,45.5 L64,45.5 Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M69,39.5 L71.5,39.5 L71.5,45.5 L69,45.5 Z" />
+
+    <!-- Bottom Server / SSH Terminal Blade -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M34.5,57 L73.5,57 A3.5,3.5 0 0,1 77,60.5 L77,70.5 A3.5,3.5 0 0,1 73.5,74 L34.5,74 A3.5,3.5 0 0,1 31,70.5 L31,60.5 A3.5,3.5 0 0,1 34.5,57 Z"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="2.6" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M36.5,61.8 L41.5,65.5 L36.5,69.2"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.4" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M44.2,69.2 L49.5,69.2"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.4" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M60.5,64 L71.5,64 A1.5,1.5 0 0,1 73,65.5 L73,65.5 A1.5,1.5 0 0,1 71.5,67 L60.5,67 A1.5,1.5 0 0,1 59,65.5 L59,65.5 A1.5,1.5 0 0,1 60.5,64 Z" />
+</vector>

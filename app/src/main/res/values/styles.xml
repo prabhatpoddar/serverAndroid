@@ -7,4 +7,16 @@
         <item name="android:navigationBarColor">#090e1a</item>
         <item name="android:windowBackground">#090e1a</item>
     </style>
+
+    <style name="PinKeypadButton">
+        <item name="android:layout_width">68dp</item>
+        <item name="android:layout_height">68dp</item>
+        <item name="android:background">@drawable/bg_pin_key</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+        <item name="android:gravity">center</item>
+        <item name="android:textColor">#f8fafc</item>
+        <item name="android:textSize">24sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
 </resources>

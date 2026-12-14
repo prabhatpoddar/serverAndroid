@@ -1,0 +1,271 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/appLockOverlay"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#090e1a"
+    android:clickable="true"
+    android:focusable="true"
+    android:visibility="gone">
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:fillViewport="true">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:paddingStart="24dp"
+            android:paddingTop="32dp"
+            android:paddingEnd="24dp"
+            android:paddingBottom="32dp">
+
+            <!-- Brand / Lock Shield Header -->
+            <FrameLayout
+                android:layout_width="68dp"
+                android:layout_height="68dp"
+                android:background="@drawable/bg_lock_badge">
+
+                <ImageView
+                    android:id="@+id/lockHeroIcon"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:layout_gravity="center"
+                    android:contentDescription="App Locked"
+                    android:src="@drawable/ic_lock_shield" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/lockTitleText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="OpsDeck Locked"
+                android:textColor="#f8fafc"
+                android:textSize="22sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/lockSubtitleText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:gravity="center"
+                android:text="Enter your PIN to unlock"
+                android:textColor="#94a3b8"
+                android:textSize="13.5sp" />
+
+            <!-- PIN Section -->
+            <LinearLayout
+                android:id="@+id/lockPinSection"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="24dp"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:visibility="visible">
+
+                <LinearLayout
+                    android:id="@+id/pinDotsContainer"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:orientation="horizontal" />
+
+                <TextView
+                    android:id="@+id/lockPinStatusText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:gravity="center"
+                    android:minHeight="20dp"
+                    android:text=""
+                    android:textColor="#f87171"
+                    android:textSize="12.5sp" />
+
+                <!-- Numeric Keypad -->
+                <LinearLayout
+                    android:layout_width="276dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="18dp"
+                    android:orientation="vertical">
+
+                    <!-- Row 1: 1 2 3 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/pinKey1"
+                            style="@style/PinKeypadButton"
+                            android:text="1" />
+
+                        <TextView
+                            android:id="@+id/pinKey2"
+                            style="@style/PinKeypadButton"
+                            android:layout_marginStart="22dp"
+                            android:layout_marginEnd="22dp"
+                            android:text="2" />
+
+                        <TextView
+                            android:id="@+id/pinKey3"
+                            style="@style/PinKeypadButton"
+                            android:text="3" />
+                    </LinearLayout>
+
+                    <!-- Row 2: 4 5 6 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:gravity="center"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/pinKey4"
+                            style="@style/PinKeypadButton"
+                            android:text="4" />
+
+                        <TextView
+                            android:id="@+id/pinKey5"
+                            style="@style/PinKeypadButton"
+                            android:layout_marginStart="22dp"
+                            android:layout_marginEnd="22dp"
+                            android:text="5" />
+
+                        <TextView
+                            android:id="@+id/pinKey6"
+                            style="@style/PinKeypadButton"
+                            android:text="6" />
+                    </LinearLayout>
+
+                    <!-- Row 3: 7 8 9 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:gravity="center"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/pinKey7"
+                            style="@style/PinKeypadButton"
+                            android:text="7" />
+
+                        <TextView
+                            android:id="@+id/pinKey8"
+                            style="@style/PinKeypadButton"
+                            android:layout_marginStart="22dp"
+                            android:layout_marginEnd="22dp"
+                            android:text="8" />
+
+                        <TextView
+                            android:id="@+id/pinKey9"
+                            style="@style/PinKeypadButton"
+                            android:text="9" />
+                    </LinearLayout>
+
+                    <!-- Row 4: Fingerprint / 0 / Backspace -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:gravity="center"
+                        android:orientation="horizontal">
+
+                        <FrameLayout
+                            android:id="@+id/pinKeyBiometric"
+                            android:layout_width="68dp"
+                            android:layout_height="68dp"
+                            android:background="@drawable/bg_pin_key"
+                            android:clickable="true"
+                            android:contentDescription="Unlock with Fingerprint"
+                            android:focusable="true"
+                            android:visibility="invisible">
+
+                            <ImageView
+                                android:layout_width="26dp"
+                                android:layout_height="26dp"
+                                android:layout_gravity="center"
+                                android:src="@drawable/ic_fingerprint" />
+                        </FrameLayout>
+
+                        <TextView
+                            android:id="@+id/pinKey0"
+                            style="@style/PinKeypadButton"
+                            android:layout_marginStart="22dp"
+                            android:layout_marginEnd="22dp"
+                            android:text="0" />
+
+                        <FrameLayout
+                            android:id="@+id/pinKeyBackspace"
+                            android:layout_width="68dp"
+                            android:layout_height="68dp"
+                            android:background="@drawable/bg_pin_key"
+                            android:clickable="true"
+                            android:contentDescription="Delete digit"
+                            android:focusable="true">
+
+                            <ImageView
+                                android:layout_width="22dp"
+                                android:layout_height="22dp"
+                                android:layout_gravity="center"
+                                android:src="@drawable/ic_backspace" />
+                        </FrameLayout>
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Biometric / Screen Lock Section -->
+            <LinearLayout
+                android:id="@+id/lockNativePromptSection"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="28dp"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/lockNativeStatusText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:minHeight="20dp"
+                    android:text="Tap below to authenticate"
+                    android:textColor="#94a3b8"
+                    android:textSize="13sp" />
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnUnlockNative"
+                    android:layout_width="260dp"
+                    android:layout_height="50dp"
+                    android:layout_marginTop="20dp"
+                    android:background="@drawable/bg_lock_primary_btn"
+                    android:text="Unlock with Fingerprint"
+                    android:textAllCaps="false"
+                    android:textColor="#ffffff"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnUnlockFallback"
+                    android:layout_width="260dp"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_lock_secondary_btn"
+                    android:text="Use Device Screen Lock"
+                    android:textAllCaps="false"
+                    android:textColor="#cbd5e1"
+                    android:textSize="13.5sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+        </LinearLayout>
+    </ScrollView>
+</FrameLayout>
