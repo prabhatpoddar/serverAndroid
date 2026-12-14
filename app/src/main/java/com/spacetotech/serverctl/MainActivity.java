@@ -153,7 +153,23 @@ public class MainActivity extends AppCompatActivity {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
-                if (webView != null && webView.canGoBack()) {
+                if (webView != null && webPageLoaded) {
+                    final OnBackPressedCallback callback = this;
+                    webView.evaluateJavascript(
+                            "(function(){ return !!(window.__handleAndroidBack && window.__handleAndroidBack()); })();",
+                            value -> {
+                                if ("true".equals(value)) {
+                                    return;
+                                }
+                                if (webView.canGoBack()) {
+                                    webView.goBack();
+                                } else {
+                                    callback.setEnabled(false);
+                                    getOnBackPressedDispatcher().onBackPressed();
+                                }
+                            }
+                    );
+                } else if (webView != null && webView.canGoBack()) {
                     webView.goBack();
                 } else {
                     setEnabled(false);
