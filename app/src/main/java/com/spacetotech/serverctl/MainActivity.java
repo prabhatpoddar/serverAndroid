@@ -3,8 +3,10 @@ package com.spacetotech.serverctl;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Intent;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.View;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -82,6 +84,8 @@ public class MainActivity extends AppCompatActivity {
         );
 
         webView = findViewById(R.id.webview);
+        webView.setBackgroundColor(Color.parseColor("#090e1a"));
+        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
 
         WebSettings webSettings = webView.getSettings();
         webSettings.setJavaScriptEnabled(true);
@@ -300,8 +304,8 @@ public class MainActivity extends AppCompatActivity {
                 boolean timedOut = false;
 
                 while (true) {
-                    drainAvailable(stdoutStream, stdoutBuffer, tmp);
-                    drainAvailable(stderrStream, stderrBuffer, tmp);
+                    int readOut = drainAvailable(stdoutStream, stdoutBuffer, tmp);
+                    int readErr = drainAvailable(stderrStream, stderrBuffer, tmp);
 
                     if (channel.isClosed()) {
                         drainAvailable(stdoutStream, stdoutBuffer, tmp);
@@ -313,11 +317,13 @@ public class MainActivity extends AppCompatActivity {
                         stderrBuffer.write("\n[Command timed out after 15s]".getBytes(StandardCharsets.UTF_8));
                         break;
                     }
-                    try {
-                        Thread.sleep(25);
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                        break;
+                    if (readOut == 0 && readErr == 0) {
+                        try {
+                            Thread.sleep(5);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
                     }
                 }
 
@@ -374,14 +380,17 @@ public class MainActivity extends AppCompatActivity {
             return normalized + "\n";
         }
 
-        private static void drainAvailable(InputStream stream, ByteArrayOutputStream out, byte[] buffer) throws Exception {
+        private static int drainAvailable(InputStream stream, ByteArrayOutputStream out, byte[] buffer) throws Exception {
+            int totalRead = 0;
             while (stream.available() > 0) {
                 int read = stream.read(buffer, 0, buffer.length);
                 if (read < 0) {
                     break;
                 }
                 out.write(buffer, 0, read);
+                totalRead += read;
             }
+            return totalRead;
         }
 
         private static String errorJson(String message) {

@@ -37,8 +37,17 @@ let appState = {
   files: [],
   projects: [],
   pm2: [],
+  pm2Status: 'idle',
+  pm2Error: '',
+  pm2JunkSize: 'Ready',
+  pm2UseSudo: null,
   dockerContainers: [],
-  dockerImages: []
+  dockerImages: [],
+  filesLoaded: false,
+  projectsLoaded: false,
+  processesLoaded: false,
+  lastDashboardFetch: 0,
+  lastProcessesFetch: 0
 };
 
 // Default Preset Servers (Empty - no dummy credentials)
@@ -125,14 +134,23 @@ function renderDisconnectedSavedList() {
 }
 
 // Login Screen UI Controllers
+let _loginCloseTimer = null;
+
 function openLoginScreen() {
   const modal = document.getElementById('loginScreen');
-  if (modal) modal.style.display = 'flex';
+  if (modal) {
+    if (_loginCloseTimer) {
+      clearTimeout(_loginCloseTimer);
+      _loginCloseTimer = null;
+    }
+    modal.classList.remove('closing');
+    modal.style.display = 'flex';
+  }
   renderColorSwatches();
   renderSavedServersList();
   updateSSHCommandPreview();
   hideLoginError();
-  
+
   // Only show close button if there is an active connection
   const closeBtn = document.getElementById('btnCloseLogin');
   if (closeBtn) {
@@ -142,7 +160,14 @@ function openLoginScreen() {
 
 function closeLoginScreen() {
   const modal = document.getElementById('loginScreen');
-  if (modal) modal.style.display = 'none';
+  if (!modal || modal.style.display === 'none') return;
+  modal.classList.add('closing');
+  if (_loginCloseTimer) clearTimeout(_loginCloseTimer);
+  _loginCloseTimer = setTimeout(() => {
+    modal.style.display = 'none';
+    modal.classList.remove('closing');
+    _loginCloseTimer = null;
+  }, 190);
 }
 
 function switchLoginSegment(seg) {
@@ -463,12 +488,20 @@ function prepareNewServerForm() {
 }
 
 function deleteSavedServer(id) {
-  if (confirm('Remove this saved server?')) {
-    appState.savedServers = appState.savedServers.filter(s => s.id !== id);
-    saveServersToStorage();
-    renderSavedServersList();
-    showToast('Server removed');
-  }
+  const target = appState.savedServers.find(s => s.id === id);
+  const label = target ? (target.name || target.host) : 'this server';
+  showConfirmModal({
+    title: 'Remove Saved Server',
+    message: `Remove "${label}" from your saved server list?`,
+    confirmText: 'Remove',
+    danger: true,
+    onConfirm: () => {
+      appState.savedServers = appState.savedServers.filter(s => s.id !== id);
+      saveServersToStorage();
+      renderSavedServersList();
+      showToast('Server removed', 'info');
+    }
+  });
 }
 
 // Export & Import Servers JSON
@@ -559,6 +592,8 @@ function showLoginError(msg) {
   const textEl = document.getElementById('loginErrorText');
   if (!banner || !textEl) return;
   textEl.innerText = msg;
+  banner.style.display = 'none';
+  void banner.offsetWidth;
   banner.style.display = 'flex';
   banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
@@ -654,14 +689,56 @@ function shellSingleQuote(str) {
   return "'" + String(str).replace(/'/g, "'\\''") + "'";
 }
 
+function buildRemotePathSetup(targetBin = 'pm2') {
+  return `[ -n "\${ZSH_VERSION:-}" ] && setopt NULL_GLOB 2>/dev/null; ` +
+    `export PATH="$HOME/.volta/bin:$HOME/.local/share/pnpm:$HOME/.yarn/bin:$HOME/.npm-global/bin:$HOME/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:/Applications/Docker.app/Contents/Resources/bin:$PATH"; ` +
+    `if ! command -v ${targetBin} >/dev/null 2>&1; then ` +
+    `for d in "$HOME/.nvm/versions/node"/*/bin "$HOME/.fnm/node-versions"/*/installation/bin "$HOME/.local/share/fnm/node-versions"/*/installation/bin "$HOME/.asdf/shims" "$HOME/.nodenv/shims" /usr/local/n/versions/node/*/bin; do ` +
+    `[ -x "$d/${targetBin}" ] && PATH="$d:$PATH"; ` +
+    `done; export PATH; fi; ` +
+    `if ! command -v ${targetBin} >/dev/null 2>&1 && [ -s "$HOME/.nvm/nvm.sh" ]; then . "$HOME/.nvm/nvm.sh" >/dev/null 2>&1; fi; ` +
+    (targetBin === 'pm2'
+      ? `if ! command -v pm2 >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then NPM_BIN="$(npm prefix -g 2>/dev/null)/bin"; [ -x "$NPM_BIN/pm2" ] && PATH="$NPM_BIN:$PATH"; export PATH; fi; `
+      : '');
+}
+
+function extractJsonArray(text) {
+  if (!text) return null;
+  const cleaned = text.replace(/\x1b\[[0-9;]*m/g, '').trim();
+  if (!cleaned) return null;
+  try {
+    const direct = JSON.parse(cleaned);
+    if (Array.isArray(direct)) return direct;
+  } catch (_) {}
+  const lines = cleaned.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if ((line.startsWith('[{') || line === '[]') && line.endsWith(']')) {
+      try {
+        const parsed = JSON.parse(line);
+        if (Array.isArray(parsed)) return parsed;
+      } catch (_) {}
+    }
+  }
+  const match = cleaned.match(/\[\s*(?:\{[\s\S]*\})?\s*\]/);
+  if (match) {
+    try {
+      const parsed = JSON.parse(match[0]);
+      if (Array.isArray(parsed)) return parsed;
+    } catch (_) {}
+  }
+  return null;
+}
+
 // SSH Execution Helper
-async function runSSHCommand(cmd) {
+async function runSSHCommand(cmd, options = {}) {
   if (!appState.isConnected && !window._connecting) {
     return { success: false, stdout: '', stderr: 'Not connected', exitCode: 1 };
   }
 
   let finalCmd = cmd;
-  if (appState.activeServer && appState.activeServer.useSudo && appState.activeServer.user !== 'root') {
+  const useSudo = !options.skipSudo && appState.activeServer && appState.activeServer.useSudo && appState.activeServer.user !== 'root';
+  if (useSudo) {
     const sudoPass = appState.activeServer.sudoPassword ||
       (appState.activeServer.authType !== 'key' ? appState.activeServer.password : '');
     if (sudoPass) {
@@ -679,6 +756,46 @@ async function runSSHCommand(cmd) {
     }
   }
   return { success: false, stdout: '', stderr: 'AndroidSSH bridge not available', exitCode: 1 };
+}
+
+async function runPM2Command(subCmd) {
+  const fullCmd = `${buildRemotePathSetup('pm2')}if ! command -v pm2 >/dev/null 2>&1; then echo "__PM2_NOT_FOUND__"; exit 127; fi; ${subCmd}`;
+  const sudoEnabled = !!(appState.activeServer && appState.activeServer.useSudo && appState.activeServer.user !== 'root');
+
+  if (!sudoEnabled) {
+    return await runSSHCommand(fullCmd);
+  }
+  if (appState.pm2UseSudo === true) {
+    return await runSSHCommand(fullCmd, { skipSudo: false });
+  }
+  if (appState.pm2UseSudo === false) {
+    return await runSSHCommand(fullCmd, { skipSudo: true });
+  }
+
+  // Auto-detect whether PM2 runs under the SSH login user or root when sudo mode is active
+  const userRes = await runSSHCommand(fullCmd, { skipSudo: true });
+  const userOut = (userRes.stdout || '') + '\n' + (userRes.stderr || '');
+  const userNotFound = userOut.includes('__PM2_NOT_FOUND__') || userRes.exitCode === 127;
+  const userArr = extractJsonArray(userRes.stdout || '');
+  const userEmptyJlist = userArr !== null && userArr.length === 0;
+
+  if (!userNotFound && !userEmptyJlist) {
+    appState.pm2UseSudo = false;
+    return userRes;
+  }
+
+  const sudoRes = await runSSHCommand(fullCmd, { skipSudo: false });
+  const sudoOut = (sudoRes.stdout || '') + '\n' + (sudoRes.stderr || '');
+  const sudoNotFound = sudoOut.includes('__PM2_NOT_FOUND__') || sudoRes.exitCode === 127;
+  const sudoArr = extractJsonArray(sudoRes.stdout || '');
+
+  if (!sudoNotFound && ((sudoArr && sudoArr.length > 0) || userNotFound)) {
+    appState.pm2UseSudo = true;
+    return sudoRes;
+  }
+
+  appState.pm2UseSudo = false;
+  return userRes;
 }
 
 // Connect Action
@@ -818,6 +935,20 @@ async function executeConnection(serverProfile) {
   appState.isConnected = true;
   appState.activeServer = serverProfile;
   appState.currentPath = null;
+  appState.pm2 = [];
+  appState.pm2Status = 'idle';
+  appState.pm2Error = '';
+  appState.pm2JunkSize = 'Ready';
+  appState.pm2UseSudo = null;
+  appState.dockerContainers = [];
+  appState.dockerImages = [];
+  appState.files = [];
+  appState.projects = [];
+  appState.filesLoaded = false;
+  appState.projectsLoaded = false;
+  appState.processesLoaded = false;
+  appState.lastDashboardFetch = 0;
+  appState.lastProcessesFetch = 0;
 
   updateConnectedUIState(serverProfile);
   closeLoginScreen();
@@ -833,7 +964,16 @@ function updateConnectedUIState(serverProfile) {
   const connView = document.getElementById('dashConnectedView');
   const discoCard = document.getElementById('cardDisconnectOption');
   if (discoView) discoView.style.display = connected ? 'none' : 'block';
-  if (connView) connView.style.display = connected ? 'block' : 'none';
+  if (connView) {
+    connView.style.display = connected ? 'block' : 'none';
+    if (connected) {
+      connView.classList.remove('animate-enter');
+      void connView.offsetWidth;
+      connView.classList.add('animate-enter');
+    } else {
+      connView.classList.remove('animate-enter');
+    }
+  }
   if (discoCard) discoCard.style.display = connected ? 'block' : 'none';
 
   const hostEl = document.getElementById('headerServerName');
@@ -860,6 +1000,7 @@ function updateConnectedUIState(serverProfile) {
       const dotColor = sc.id !== 'slate' ? sc.hex : 'var(--accent-success)';
       dot.style.backgroundColor = dotColor;
       dot.style.boxShadow = `0 0 8px ${dotColor}`;
+      dot.classList.add('is-live');
     }
   } else {
     if (hostEl) hostEl.innerText = 'Select Server';
@@ -873,16 +1014,14 @@ function updateConnectedUIState(serverProfile) {
     if (dot) {
       dot.style.backgroundColor = 'var(--text-muted)';
       dot.style.boxShadow = 'none';
+      dot.classList.remove('is-live');
     }
     renderDisconnectedSavedList();
   }
 }
 
 function disconnectCurrentServer() {
-  if (appState.pollingTimer) {
-    clearInterval(appState.pollingTimer);
-    appState.pollingTimer = null;
-  }
+  stopPolling();
   if (window.AndroidSSH) {
     try {
       window.AndroidSSH.disconnect();
@@ -891,188 +1030,226 @@ function disconnectCurrentServer() {
   appState.isConnected = false;
   appState.activeServer = null;
   appState.currentPath = null;
+  appState.pm2 = [];
+  appState.pm2Status = 'idle';
+  appState.pm2Error = '';
+  appState.pm2JunkSize = 'Ready';
+  appState.pm2UseSudo = null;
+  appState.dockerContainers = [];
+  appState.dockerImages = [];
+  appState.files = [];
+  appState.projects = [];
+  appState.filesLoaded = false;
+  appState.projectsLoaded = false;
+  appState.processesLoaded = false;
+  appState.lastDashboardFetch = 0;
+  appState.lastProcessesFetch = 0;
   updateConnectedUIState(null);
   renderSavedServersList();
   showToast('Disconnected from server');
   openLoginScreen();
 }
 
-// Live SSH Server Data Loader & Parser (Linux + macOS compatible)
+// Live SSH Server Data Loader & Parser (Linux + macOS compatible, single-roundtrip)
+let _dashboardFetchPromise = null;
+
+function splitTelemetrySections(stdout) {
+  const sections = {};
+  let current = null;
+  for (const line of (stdout || '').split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('===') && trimmed.endsWith('===') && trimmed.length > 6) {
+      current = trimmed.slice(3, -3);
+      sections[current] = [];
+    } else if (current) {
+      sections[current].push(line);
+    }
+  }
+  return sections;
+}
+
 async function loadRealServerData() {
   if (!appState.isConnected) return;
+  if (_dashboardFetchPromise) return _dashboardFetchPromise;
 
-  const baseCmd = [
-    'uname -s',
-    'hostname',
-    'uname -sr',
-    'grep "^PRETTY_NAME=" /etc/os-release 2>/dev/null || sw_vers -productName 2>/dev/null',
-    'uptime',
-    'df -Pk / | tail -n 1',
-    'nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1'
-  ].join('; ');
+  _dashboardFetchPromise = (async () => {
+    const pathSetup = buildRemotePathSetup('pm2');
+    const telemetryCmd = [
+      `${pathSetup}echo "===SYS==="`,
+      `uname -s`,
+      `hostname`,
+      `uname -sr`,
+      `grep "^PRETTY_NAME=" /etc/os-release 2>/dev/null || sw_vers -productName 2>/dev/null`,
+      `uptime`,
+      `df -Pk / | tail -n 1`,
+      `nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1`,
+      `echo "===MEMCPU==="`,
+      `if [ "$(uname -s)" = "Darwin" ]; then sysctl -n hw.memsize; vm_stat; ps -A -o %cpu | awk 'NR>1{s+=$1} END{printf "MAC_CPU:%.2f\\n", s}'; else free -b 2>/dev/null | grep '^Mem:'; awk '/^cpu /{u=$2+$4; t=$2+$4+$5; if(t>0) printf "CPU_PCT:%.1f\\n", (u*100)/t}' /proc/stat 2>/dev/null || top -bn1 2>/dev/null | grep -i 'Cpu(s)'; fi`,
+      `echo "===PROC==="`,
+      `(ps -eo pid,pcpu,pmem,comm --sort=-pcpu 2>/dev/null || ps -eo pid,pcpu,pmem,comm -r 2>/dev/null) | head -n 6`,
+      `echo "===SRV==="`,
+      `for s in docker nginx mongod redis postgres mysql sshd; do (systemctl is-active "$s" 2>/dev/null | grep -qx active || pgrep -x "$s" >/dev/null 2>&1) && echo "$s:active" || echo "$s:inactive"; done`,
+      `command -v pm2 >/dev/null 2>&1 && echo "pm2:active" || echo "pm2:inactive"`,
+      `echo "===PORTS==="`,
+      `(ss -tuln 2>/dev/null || lsof -iTCP -sTCP:LISTEN -n -P 2>/dev/null || netstat -an 2>/dev/null | grep LISTEN) | head -n 25`
+    ].join('; ');
 
-  const sysInfoRes = await runSSHCommand(baseCmd);
-  const sysOut = sysInfoRes.stdout || '';
-  const lines = sysOut.split('\n').map(l => l.trim()).filter(Boolean);
+    const res = await runSSHCommand(telemetryCmd);
+    if (!res.success && !res.stdout) return;
 
-  const osType = lines[0] || 'Linux';
-  const hostname = lines[1] || (appState.activeServer ? appState.activeServer.host : 'Server');
-  let osName = lines[2] || osType;
-  const prettyOsLine = lines.find(l => l.startsWith('PRETTY_NAME='));
-  if (prettyOsLine) {
-    osName = prettyOsLine.split('=')[1].replace(/"/g, '');
-  } else if (osType === 'Darwin' && lines[3] && !lines[3].includes('load average')) {
-    osName = `${lines[3]} (${lines[2] || 'Darwin'})`;
-  }
+    const sections = splitTelemetrySections(res.stdout || '');
+    const lines = (sections.SYS || []).map(l => l.trim()).filter(Boolean);
 
-  let uptimeStr = 'Up';
-  let loadAvgStr = '0.00, 0.00, 0.00';
-  const uptimeLine = lines.find(l => l.includes('load average') || l.includes('load averages') || l.includes(' up '));
-  if (uptimeLine) {
-    const loadMatch = uptimeLine.match(/load averages?:\s*(.+)$/i);
-    if (loadMatch) {
-      loadAvgStr = loadMatch[1].trim();
-      uptimeStr = uptimeLine.slice(0, loadMatch.index).replace(/,\s*$/, '').trim();
+    const osType = lines[0] || 'Linux';
+    const hostname = lines[1] || (appState.activeServer ? appState.activeServer.host : 'Server');
+    let osName = lines[2] || osType;
+    const prettyOsLine = lines.find(l => l.startsWith('PRETTY_NAME='));
+    if (prettyOsLine) {
+      osName = prettyOsLine.split('=')[1].replace(/"/g, '');
+    } else if (osType === 'Darwin' && lines[3] && !lines[3].includes('load average')) {
+      osName = `${lines[3]} (${lines[2] || 'Darwin'})`;
+    }
+
+    let uptimeStr = 'Up';
+    let loadAvgStr = '0.00, 0.00, 0.00';
+    const uptimeLine = lines.find(l => l.includes('load average') || l.includes('load averages') || l.includes(' up '));
+    if (uptimeLine) {
+      const loadMatch = uptimeLine.match(/load averages?:\s*(.+)$/i);
+      if (loadMatch) {
+        loadAvgStr = loadMatch[1].trim();
+        uptimeStr = uptimeLine.slice(0, loadMatch.index).replace(/,\s*$/, '').trim();
+      } else {
+        uptimeStr = uptimeLine;
+      }
+    }
+
+    const lastLine = lines[lines.length - 1] || '';
+    const cpuCores = /^\d+$/.test(lastLine) ? Math.max(1, parseInt(lastLine, 10)) : 1;
+
+    // Parse Disk from df -Pk / (1K-blocks)
+    let diskUsedVal = 0, diskTotalVal = 0, diskFreeVal = 0, diskPct = 0;
+    const diskLine = lines.find(l => l.startsWith('/') && /\s\d+%\s+\/$/.test(l)) || lines.find(l => l.endsWith(' /'));
+    if (diskLine) {
+      const dp = diskLine.split(/\s+/);
+      if (dp.length >= 5) {
+        diskTotalVal = (parseFloat(dp[1]) || 0) * 1024;
+        diskUsedVal = (parseFloat(dp[2]) || 0) * 1024;
+        diskFreeVal = (parseFloat(dp[3]) || 0) * 1024;
+        diskPct = parseFloat(dp[4]) || (diskTotalVal > 0 ? (diskUsedVal / diskTotalVal) * 100 : 0);
+      }
+    }
+
+    // Parse Memory & CPU (OS-aware)
+    const memCpuOut = (sections.MEMCPU || []).join('\n');
+    const memCpuLines = (sections.MEMCPU || []).map(l => l.trim()).filter(Boolean);
+    let ramUsedVal = 0, ramTotalVal = 0, ramAvailVal = 0, ramPct = 0, cpuPct = 0;
+
+    if (osType === 'Darwin') {
+      if (memCpuLines[0] && /^\d+$/.test(memCpuLines[0])) {
+        ramTotalVal = parseFloat(memCpuLines[0]) || 0;
+      }
+      const pageSizeMatch = memCpuOut.match(/page size of (\d+) bytes/i);
+      const pageSize = pageSizeMatch ? parseInt(pageSizeMatch[1], 10) : 4096;
+      const getPages = (label) => {
+        const m = memCpuOut.match(new RegExp(`${label}:\\s*(\\d+)`, 'i'));
+        return m ? parseInt(m[1], 10) : 0;
+      };
+      const active = getPages('Pages active');
+      const wired = getPages('Pages wired down');
+      const compressed = getPages('Pages occupied by compressor');
+      const free = getPages('Pages free');
+      const inactive = getPages('Pages inactive');
+      if (ramTotalVal > 0) {
+        ramUsedVal = (active + wired + compressed) * pageSize;
+        ramAvailVal = Math.max(0, ramTotalVal - ramUsedVal);
+        if (ramUsedVal === 0 && (free + inactive) > 0) {
+          ramAvailVal = (free + inactive) * pageSize;
+          ramUsedVal = Math.max(0, ramTotalVal - ramAvailVal);
+        }
+        ramPct = Math.min(100, (ramUsedVal / ramTotalVal) * 100);
+      }
+      const macCpuMatch = memCpuOut.match(/MAC_CPU:([0-9.]+)/);
+      if (macCpuMatch) {
+        cpuPct = Math.max(0, Math.min(100, parseFloat(macCpuMatch[1]) / cpuCores));
+      }
     } else {
-      uptimeStr = uptimeLine;
-    }
-  }
-
-  const lastLine = lines[lines.length - 1] || '';
-  const cpuCores = /^\d+$/.test(lastLine) ? parseInt(lastLine, 10) : 1;
-
-  // Parse Disk from df -Pk / (1K-blocks)
-  let diskUsedVal = 0, diskTotalVal = 0, diskFreeVal = 0, diskPct = 0;
-  const diskLine = lines.find(l => l.startsWith('/') && /\s\d+%\s+\/$/.test(l)) || lines.find(l => l.endsWith(' /'));
-  if (diskLine) {
-    const dp = diskLine.split(/\s+/);
-    if (dp.length >= 5) {
-      diskTotalVal = (parseFloat(dp[1]) || 0) * 1024;
-      diskUsedVal = (parseFloat(dp[2]) || 0) * 1024;
-      diskFreeVal = (parseFloat(dp[3]) || 0) * 1024;
-      diskPct = parseFloat(dp[4]) || (diskTotalVal > 0 ? (diskUsedVal / diskTotalVal) * 100 : 0);
-    }
-  }
-
-  // Parse Memory & CPU (OS-aware)
-  let ramUsedVal = 0, ramTotalVal = 0, ramAvailVal = 0, ramPct = 0, cpuPct = 0;
-  if (osType === 'Darwin') {
-    const macRes = await runSSHCommand(`sysctl -n hw.memsize; vm_stat; top -l 1 -n 0 2>/dev/null | grep -i 'CPU usage'`);
-    const macOut = macRes.stdout || '';
-    const macLines = macOut.split('\n').map(l => l.trim()).filter(Boolean);
-    if (macLines[0] && /^\d+$/.test(macLines[0])) {
-      ramTotalVal = parseFloat(macLines[0]) || 0;
-    }
-    const pageSizeMatch = macOut.match(/page size of (\d+) bytes/i);
-    const pageSize = pageSizeMatch ? parseInt(pageSizeMatch[1], 10) : 4096;
-    const getPages = (label) => {
-      const m = macOut.match(new RegExp(`${label}:\\s*(\\d+)`, 'i'));
-      return m ? parseInt(m[1], 10) : 0;
-    };
-    const active = getPages('Pages active');
-    const wired = getPages('Pages wired down');
-    const compressed = getPages('Pages occupied by compressor');
-    const free = getPages('Pages free');
-    const inactive = getPages('Pages inactive');
-    if (ramTotalVal > 0) {
-      ramUsedVal = (active + wired + compressed) * pageSize;
-      ramAvailVal = Math.max(0, ramTotalVal - ramUsedVal);
-      if (ramUsedVal === 0 && (free + inactive) > 0) {
-        ramAvailVal = (free + inactive) * pageSize;
-        ramUsedVal = Math.max(0, ramTotalVal - ramAvailVal);
+      const memLine = memCpuLines.find(l => l.startsWith('Mem:'));
+      if (memLine) {
+        const p = memLine.split(/\s+/);
+        if (p.length >= 3) {
+          ramTotalVal = parseFloat(p[1]) || 0;
+          ramUsedVal = parseFloat(p[2]) || 0;
+          ramAvailVal = p.length >= 7 ? (parseFloat(p[6]) || 0) : Math.max(0, ramTotalVal - ramUsedVal);
+          if (ramTotalVal > 0) ramPct = (ramUsedVal / ramTotalVal) * 100;
+        }
       }
-      ramPct = Math.min(100, (ramUsedVal / ramTotalVal) * 100);
-    }
-    const cpuMatch = macOut.match(/([0-9.]+)%\s*idle/i);
-    if (cpuMatch) {
-      cpuPct = Math.max(0, Math.min(100, 100 - parseFloat(cpuMatch[1])));
-    }
-  } else {
-    const linuxRes = await runSSHCommand(`free -b 2>/dev/null | grep '^Mem:'; top -bn1 2>/dev/null | grep -i 'Cpu(s)' || awk '/^cpu /{u=$2+$4; t=$2+$4+$5; if(t>0) printf "CPU_PCT:%.1f\\n", (u*100)/t}' /proc/stat 2>/dev/null`);
-    const linuxOut = linuxRes.stdout || '';
-    const memLine = linuxOut.split('\n').find(l => l.trim().startsWith('Mem:'));
-    if (memLine) {
-      const p = memLine.trim().split(/\s+/);
-      if (p.length >= 3) {
-        ramTotalVal = parseFloat(p[1]) || 0;
-        ramUsedVal = parseFloat(p[2]) || 0;
-        ramAvailVal = p.length >= 7 ? (parseFloat(p[6]) || 0) : Math.max(0, ramTotalVal - ramUsedVal);
-        if (ramTotalVal > 0) ramPct = (ramUsedVal / ramTotalVal) * 100;
+      const procMatch = memCpuOut.match(/CPU_PCT:([0-9.]+)/);
+      const topMatch = memCpuOut.match(/([0-9.]+)\s*%?\s*id/i);
+      if (procMatch) {
+        cpuPct = Math.max(0, Math.min(100, parseFloat(procMatch[1])));
+      } else if (topMatch) {
+        cpuPct = Math.max(0, Math.min(100, 100 - parseFloat(topMatch[1])));
       }
     }
-    const topMatch = linuxOut.match(/([0-9.]+)\s*%?\s*id/i);
-    const procMatch = linuxOut.match(/CPU_PCT:([0-9.]+)/);
-    if (topMatch) {
-      cpuPct = Math.max(0, Math.min(100, 100 - parseFloat(topMatch[1])));
-    } else if (procMatch) {
-      cpuPct = Math.max(0, Math.min(100, parseFloat(procMatch[1])));
-    }
-  }
 
-  appState.serverMetrics = {
-    hostname,
-    os: osName,
-    ip: appState.activeServer ? appState.activeServer.host : '127.0.0.1',
-    uptime: uptimeStr,
-    cpu: cpuPct,
-    cpuCores,
-    ram: ramPct,
-    ramUsed: formatBytes(ramUsedVal),
-    ramTotal: formatBytes(ramTotalVal),
-    ramAvail: formatBytes(ramAvailVal),
-    disk: diskPct,
-    diskUsed: formatBytes(diskUsedVal),
-    diskTotal: formatBytes(diskTotalVal),
-    diskFree: formatBytes(diskFreeVal),
-    loadAvg: loadAvgStr
-  };
-
-  // Top processes, services, and listening ports
-  const [procRes, srvRes, portRes] = await Promise.all([
-    runSSHCommand(`(ps -eo pid,pcpu,pmem,comm --sort=-pcpu 2>/dev/null || ps -eo pid,pcpu,pmem,comm -r 2>/dev/null) | head -n 6`),
-    runSSHCommand(`for s in docker nginx mongod redis postgres mysql sshd; do (systemctl is-active "$s" 2>/dev/null | grep -qx active || pgrep -x "$s" >/dev/null 2>&1) && echo "$s:active" || echo "$s:inactive"; done; command -v pm2 >/dev/null 2>&1 && echo "pm2:active" || echo "pm2:inactive"`),
-    runSSHCommand(`(ss -tuln 2>/dev/null || netstat -tuln 2>/dev/null || lsof -iTCP -sTCP:LISTEN -n -P 2>/dev/null) | head -n 25`)
-  ]);
-
-  const procLines = (procRes.stdout || '').split('\n').map(l => l.trim()).filter(Boolean);
-  appState.topProcesses = procLines.slice(1, 6).map(l => {
-    const parts = l.split(/\s+/);
-    return {
-      pid: parts[0] || '',
-      cpu: parts[1] || '0.0',
-      mem: parts[2] || '0.0',
-      name: parts.slice(3).join(' ') || 'proc'
+    appState.serverMetrics = {
+      hostname,
+      os: osName,
+      ip: appState.activeServer ? appState.activeServer.host : '127.0.0.1',
+      uptime: uptimeStr,
+      cpu: cpuPct,
+      cpuCores,
+      ram: ramPct,
+      ramUsed: formatBytes(ramUsedVal),
+      ramTotal: formatBytes(ramTotalVal),
+      ramAvail: formatBytes(ramAvailVal),
+      disk: diskPct,
+      diskUsed: formatBytes(diskUsedVal),
+      diskTotal: formatBytes(diskTotalVal),
+      diskFree: formatBytes(diskFreeVal),
+      loadAvg: loadAvgStr
     };
-  });
 
-  const servicesMap = {};
-  (srvRes.stdout || '').split('\n').map(l => l.trim()).filter(Boolean).forEach(line => {
-    const [k, v] = line.split(':');
-    if (k) servicesMap[k] = v === 'active';
-  });
-  appState.services = servicesMap;
+    const procLines = (sections.PROC || []).map(l => l.trim()).filter(Boolean);
+    appState.topProcesses = procLines.slice(1, 6).map(l => {
+      const parts = l.split(/\s+/);
+      return {
+        pid: parts[0] || '',
+        cpu: parts[1] || '0.0',
+        mem: parts[2] || '0.0',
+        name: parts.slice(3).join(' ') || 'proc'
+      };
+    });
 
-  const portSet = new Set();
-  (portRes.stdout || '').split('\n').forEach(line => {
-    if (!/LISTEN|tcp|udp/i.test(line)) return;
-    const matches = line.match(/:(\d{2,5})\b/g);
-    if (matches) {
-      matches.forEach(m => {
-        const p = m.slice(1);
-        if (parseInt(p, 10) > 0 && parseInt(p, 10) <= 65535) portSet.add(p);
-      });
-    }
-  });
-  appState.listeningPorts = Array.from(portSet).sort((a, b) => Number(a) - Number(b)).slice(0, 16);
+    const servicesMap = {};
+    (sections.SRV || []).map(l => l.trim()).filter(Boolean).forEach(line => {
+      const [k, v] = line.split(':');
+      if (k) servicesMap[k] = v === 'active';
+    });
+    appState.services = servicesMap;
 
-  await Promise.all([
-    fetchLiveFiles(),
-    fetchLivePM2(),
-    fetchLiveDocker(),
-    fetchLiveProjects()
-  ]);
+    const portSet = new Set();
+    (sections.PORTS || []).forEach(line => {
+      if (!/LISTEN|tcp|udp/i.test(line)) return;
+      const matches = line.match(/:(\d{2,5})\b/g);
+      if (matches) {
+        matches.forEach(m => {
+          const p = m.slice(1);
+          if (parseInt(p, 10) > 0 && parseInt(p, 10) <= 65535) portSet.add(p);
+        });
+      }
+    });
+    appState.listeningPorts = Array.from(portSet).sort((a, b) => Number(a) - Number(b)).slice(0, 16);
+    appState.lastDashboardFetch = Date.now();
 
-  renderAllViews();
+    renderDashboard();
+  })();
+
+  try {
+    await _dashboardFetchPromise;
+  } finally {
+    _dashboardFetchPromise = null;
+  }
 }
 
 function formatBytes(bytes) {
@@ -1084,15 +1261,35 @@ function formatBytes(bytes) {
 }
 
 // 1. Dashboard
+function setHtmlIfChanged(el, html) {
+  if (el && el._lastHtml !== html) {
+    el._lastHtml = html;
+    el.innerHTML = html;
+  }
+}
+
 function renderDashboard() {
   const m = appState.serverMetrics;
   const setText = (id, text) => {
     const el = document.getElementById(id);
-    if (el) el.innerText = text;
+    if (el && el.textContent !== text) el.textContent = text;
   };
   const setWidth = (id, pct) => {
     const el = document.getElementById(id);
-    if (el) el.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+    const clamped = Math.max(0, Math.min(100, pct));
+    const val = `${clamped}%`;
+    if (el && el.style.width !== val) el.style.width = val;
+    if (el) {
+      el.classList.toggle('level-warn', clamped >= 75 && clamped < 90);
+      el.classList.toggle('level-danger', clamped >= 90);
+    }
+  };
+  const setLevelClass = (id, pct) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.classList.toggle('level-warn', pct >= 75 && pct < 90);
+      el.classList.toggle('level-danger', pct >= 90);
+    }
   };
 
   setText('dashHostname', m.hostname);
@@ -1103,34 +1300,36 @@ function renderDashboard() {
 
   setText('cpuVal', `${m.cpu.toFixed(1)}%`);
   setWidth('cpuBar', m.cpu);
+  setLevelClass('cpuVal', m.cpu);
   setText('loadAvg', `Load: ${m.loadAvg}`);
   setText('cpuCores', `${m.cpuCores || 1} Core${(m.cpuCores || 1) > 1 ? 's' : ''}`);
 
   setText('ramVal', `${m.ram.toFixed(1)}%`);
   setWidth('ramBar', m.ram);
+  setLevelClass('ramVal', m.ram);
   setText('ramSub', `${m.ramUsed} / ${m.ramTotal}`);
   setText('ramAvailSub', `Avail: ${m.ramAvail || '0 B'}`);
 
   setText('diskVal', `${m.disk.toFixed(1)}%`);
   setWidth('diskBar', m.disk);
+  setLevelClass('diskVal', m.disk);
   setText('diskSub', `${m.diskUsed} / ${m.diskTotal}`);
   setText('diskFreeSub', `Free: ${m.diskFree || '0 B'}`);
 
   // Top Processes
   const topContainer = document.getElementById('topProcContainer');
   const topCountEl = document.getElementById('topProcCount');
-  if (topCountEl) topCountEl.innerText = appState.topProcesses.length;
+  if (topCountEl) topCountEl.textContent = String(appState.topProcesses.length);
   if (topContainer) {
-    if (appState.topProcesses.length === 0) {
-      topContainer.innerHTML = `<div class="table-loading-text">No process telemetry available</div>`;
-    } else {
-      topContainer.innerHTML = appState.topProcesses.map(p => `
+    const topHtml = appState.topProcesses.length === 0
+      ? `<div class="table-loading-text">No process telemetry available</div>`
+      : appState.topProcesses.map(p => `
         <div class="top-proc-row">
           <span class="top-proc-name">${escapeHtml(p.name)}</span>
           <span class="top-proc-stats">PID ${escapeHtml(p.pid)} • CPU ${escapeHtml(p.cpu)}% • MEM ${escapeHtml(p.mem)}%</span>
         </div>
       `).join('');
-    }
+    setHtmlIfChanged(topContainer, topHtml);
   }
 
   // Services Grid
@@ -1139,13 +1338,12 @@ function renderDashboard() {
   // Listening Ports
   const portsContainer = document.getElementById('portsContainer');
   const portsCount = document.getElementById('activePortsCount');
-  if (portsCount) portsCount.innerText = appState.listeningPorts.length;
+  if (portsCount) portsCount.textContent = String(appState.listeningPorts.length);
   if (portsContainer) {
-    if (appState.listeningPorts.length === 0) {
-      portsContainer.innerHTML = `<div class="table-loading-text">No open listening ports detected</div>`;
-    } else {
-      portsContainer.innerHTML = appState.listeningPorts.map(p => `<span class="port-tag">:${escapeHtml(p)}</span>`).join('');
-    }
+    const portsHtml = appState.listeningPorts.length === 0
+      ? `<div class="table-loading-text">No open listening ports detected</div>`
+      : appState.listeningPorts.map(p => `<span class="port-tag">:${escapeHtml(p)}</span>`).join('');
+    setHtmlIfChanged(portsContainer, portsHtml);
   }
 }
 
@@ -1154,17 +1352,16 @@ function renderServicesGrid() {
   if (!container) return;
   const entries = Object.entries(appState.services || {});
   const visible = appState.servicesFilterRunningOnly ? entries.filter(([, active]) => active) : entries;
-  if (visible.length === 0) {
-    container.innerHTML = `<div class="table-loading-text">${appState.servicesFilterRunningOnly ? 'No tracked daemons active' : 'No services detected'}</div>`;
-    return;
-  }
-  container.innerHTML = visible.map(([name, active]) => `
-    <div class="service-chip ${active ? 'active' : 'inactive'}">
-      <span class="status-dot"></span>
-      <span class="srv-name">${escapeHtml(name.toUpperCase())}</span>
-      <span class="srv-state">${active ? 'RUNNING' : 'STOPPED'}</span>
-    </div>
-  `).join('');
+  const html = visible.length === 0
+    ? `<div class="table-loading-text">${appState.servicesFilterRunningOnly ? 'No tracked daemons active' : 'No services detected'}</div>`
+    : visible.map(([name, active]) => `
+      <div class="service-chip ${active ? 'active' : 'inactive'}">
+        <span class="status-dot"></span>
+        <span class="srv-name">${escapeHtml(name.toUpperCase())}</span>
+        <span class="srv-state">${active ? 'RUNNING' : 'STOPPED'}</span>
+      </div>
+    `).join('');
+  setHtmlIfChanged(container, html);
 }
 
 function toggleServicesFilter() {
@@ -1223,10 +1420,11 @@ async function quickActionReloadWeb() {
 
 async function quickActionRestartPM2() {
   showToast('Restarting PM2 processes...');
-  const res = await runSSHCommand(`pm2 restart all 2>&1`);
+  const res = await runPM2Command(`pm2 restart all 2>&1`);
   await fetchLivePM2();
   renderPM2();
-  showToast(res.exitCode === 0 ? 'PM2 processes restarted' : (res.stdout || res.stderr || 'PM2 restart failed'), res.exitCode !== 0);
+  const ok = res.exitCode === 0 && !(res.stdout || '').includes('__PM2_NOT_FOUND__');
+  showToast(ok ? 'PM2 processes restarted' : ((res.stdout || res.stderr || 'PM2 restart failed').replace('__PM2_NOT_FOUND__', 'PM2 binary not found on server')), !ok);
 }
 
 async function quickActionFlushCache() {
@@ -1236,17 +1434,32 @@ async function quickActionFlushCache() {
   showToast(res.exitCode === 0 ? 'Filesystem buffers synced' : 'Cache flush requires root privileges', res.exitCode !== 0);
 }
 
-async function quickActionRebootServer() {
-  if (!confirm('Reboot remote server now? Your SSH session will disconnect.')) return;
-  showToast('Sending reboot command...');
-  await runSSHCommand(`reboot || shutdown -r now`);
-  disconnectCurrentServer();
+function quickActionRebootServer() {
+  showConfirmModal({
+    title: 'Reboot Remote Server',
+    message: 'Reboot this server now? All running services will restart and your active SSH session will disconnect.',
+    confirmText: 'Reboot Host',
+    danger: true,
+    onConfirm: async () => {
+      showToast('Sending reboot command...', 'warning');
+      await runSSHCommand(`reboot || shutdown -r now`);
+      disconnectCurrentServer();
+    }
+  });
 }
 
-async function refreshDashboard() {
+async function refreshDashboard(silent = false) {
   if (!appState.isConnected) return;
-  await loadRealServerData();
-  showToast('Refreshed live server telemetry');
+  const spinIcon = document.getElementById('iconRefreshSpin');
+  if (spinIcon) spinIcon.classList.add('is-spinning');
+  try {
+    await loadRealServerData();
+    if (!silent) {
+      showToast('Telemetry updated', 'success');
+    }
+  } finally {
+    if (spinIcon) spinIcon.classList.remove('is-spinning');
+  }
 }
 
 // 2. Files
@@ -1289,6 +1502,30 @@ async function fetchLiveFiles() {
   }
 
   appState.files = fileList;
+  appState.filesLoaded = true;
+}
+
+const UI_ICONS = {
+  folder: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
+  file: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
+  restart: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>',
+  stop: '<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>',
+  play: '<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
+  logs: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>',
+  box: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>',
+  git: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>',
+  empty: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>'
+};
+
+function renderEmptyState(title, subtitle = '') {
+  return `
+    <div class="empty-state-box">
+      <div class="empty-state-icon">${UI_ICONS.empty}</div>
+      <div style="font-weight:700; color:var(--text-primary); font-size:13px;">${title}</div>
+      ${subtitle ? `<div style="max-width:280px; line-height:1.45;">${subtitle}</div>` : ''}
+    </div>
+  `;
 }
 
 function renderFiles() {
@@ -1308,20 +1545,20 @@ function renderFiles() {
 
   let html = '';
   if (appState.files.length === 0) {
-    html = `<div style="text-align:center; padding:30px; color:var(--text-muted); font-size:12px;">Directory is empty</div>`;
+    html = renderEmptyState('Directory is empty', 'Create a new file or folder using the actions above.');
   } else {
     appState.files.forEach(f => {
       html += `
         <div class="file-row" onclick="handleFileClick('${escapeHtml(f.name)}', ${f.isDir})">
           <div class="file-info">
-            <div class="file-icon ${f.isDir ? 'icon-dir' : 'icon-file'}">${f.isDir ? '📁' : '📄'}</div>
+            <div class="file-icon ${f.isDir ? 'icon-dir' : 'icon-file'}">${f.isDir ? UI_ICONS.folder : UI_ICONS.file}</div>
             <div class="file-details">
               <span class="file-name">${escapeHtml(f.name)}</span>
               <span class="file-meta">${f.perm} • ${f.size} • ${f.mod}</span>
             </div>
           </div>
           <div class="file-actions">
-            <button class="icon-btn-sm" onclick="event.stopPropagation(); deleteFileItem('${escapeHtml(f.name)}')">🗑️</button>
+            <button class="icon-btn-sm btn-delete-file" onclick="event.stopPropagation(); deleteFileItem('${escapeHtml(f.name)}')" title="Delete">${UI_ICONS.trash}</button>
           </div>
         </div>
       `;
@@ -1360,7 +1597,7 @@ async function navigateUpDirectory() {
 function filterFileList() {
   const query = document.getElementById('fileSearchInput').value.toLowerCase();
   document.querySelectorAll('#fileListContainer .file-row').forEach(r => {
-    r.style.display = r.innerText.toLowerCase().includes(query) ? 'flex' : 'none';
+    r.style.display = r.textContent.toLowerCase().includes(query) ? 'flex' : 'none';
   });
 }
 
@@ -1389,11 +1626,11 @@ async function saveFileContent(fileName) {
 
   closeModal();
   if (res.exitCode === 0) {
-    showToast(`Saved remote file ${fileName}`);
+    showToast(`Saved ${fileName}`, 'success');
     await fetchLiveFiles();
     renderFiles();
   } else {
-    alert(`Failed to save file: ${res.stderr || 'Permission denied'}`);
+    showToast(`Failed to save ${fileName}: ${res.stderr || 'Permission denied'}`, 'error');
   }
 }
 
@@ -1441,42 +1678,46 @@ async function createNewFolder() {
   }
 }
 
-async function deleteFileItem(name) {
-  if (confirm(`Delete ${name}?`)) {
-    const itemPath = (appState.currentPath.endsWith('/') ? appState.currentPath : appState.currentPath + '/') + name;
-    await runSSHCommand(`rm -rf "${itemPath}"`);
-    await fetchLiveFiles();
-    renderFiles();
-    showToast(`Deleted ${name}`);
-  }
+function deleteFileItem(name) {
+  showConfirmModal({
+    title: 'Delete Item',
+    message: `Permanently delete "${name}" from the remote server?`,
+    confirmText: 'Delete',
+    danger: true,
+    onConfirm: async () => {
+      const itemPath = (appState.currentPath.endsWith('/') ? appState.currentPath : appState.currentPath + '/') + name;
+      const res = await runSSHCommand(`rm -rf ${shellSingleQuote(itemPath)}`);
+      await fetchLiveFiles();
+      renderFiles();
+      showToast(res.exitCode === 0 ? `Deleted ${name}` : `Failed to delete ${name}`, res.exitCode !== 0 ? 'error' : 'success');
+    }
+  });
 }
 
 // 3. Projects
 async function fetchLiveProjects() {
-  const res = await runSSHCommand(`ls -la /var/www /home /opt 2>/dev/null`);
-  const gitRes = await runSSHCommand(`find /var/www /home -maxdepth 3 -name ".git" 2>/dev/null`);
+  const cmd = `${buildRemotePathSetup('git')}find /var/www /home "$HOME" -maxdepth 3 \\( -name Library -o -name node_modules -o -name .Trash -o -name .cache \\) -prune -o -name ".git" -print 2>/dev/null | head -n 20 | while IFS= read -r g; do d=$(dirname "$g"); b=$(git -C "$d" branch --show-current 2>/dev/null || echo "main"); printf "%s|%s\\n" "$d" "$b"; done`;
+  const gitRes = await runSSHCommand(cmd);
 
   const projList = [];
-  const gitPaths = (gitRes.stdout || '').split('\n').filter(Boolean);
-
-  for (let g of gitPaths) {
-    const projDir = g.replace(/\/\.git$/, '');
+  const seenDirs = new Set();
+  (gitRes.stdout || '').split('\n').map(l => l.trim()).filter(Boolean).forEach(line => {
+    const sep = line.lastIndexOf('|');
+    const projDir = sep >= 0 ? line.slice(0, sep) : line;
+    const branch = sep >= 0 ? (line.slice(sep + 1).trim() || 'main') : 'main';
+    if (!projDir || seenDirs.has(projDir)) return;
+    seenDirs.add(projDir);
     const name = projDir.split('/').pop() || 'Project';
-    
-    // Check branch
-    const branchRes = await runSSHCommand(`cd "${projDir}" && git branch --show-current 2>/dev/null || echo "main"`);
-    const branch = (branchRes.stdout || 'main').trim();
-
     projList.push({
       id: 'proj-' + Math.random().toString(36).substr(2, 6),
       name,
       path: projDir,
       status: 'online',
       branch,
-      repo: `${projDir}`,
+      repo: projDir,
       lastDeploy: 'Active'
     });
-  }
+  });
 
   if (projList.length === 0) {
     projList.push({
@@ -1491,13 +1732,14 @@ async function fetchLiveProjects() {
   }
 
   appState.projects = projList;
+  appState.projectsLoaded = true;
 }
 
 function renderProjects() {
   const container = document.getElementById('projectsContainer');
   let html = '';
   if (appState.projects.length === 0) {
-    container.innerHTML = `<div style="text-align:center; padding:30px; color:var(--text-muted); font-size:12px;">No registered projects found on server.</div>`;
+    container.innerHTML = renderEmptyState('No projects registered', 'Add a project directory to pull updates and inspect logs.');
     return;
   }
 
@@ -1514,8 +1756,8 @@ function renderProjects() {
         </div>
         <div class="item-sub" style="margin-top: 4px;">Repo/Path: ${escapeHtml(p.repo)}</div>
         <div class="item-controls">
-          <button class="btn btn-sm btn-secondary" onclick="pullProjectGit('${p.id}')">🔄 Git Pull</button>
-          <button class="btn btn-sm btn-secondary" onclick="viewProjectLogs('${escapeHtml(p.name)}', '${escapeHtml(p.path)}')">📋 Logs</button>
+          <button class="btn btn-sm btn-secondary" onclick="pullProjectGit('${p.id}')">${UI_ICONS.git} Git Pull</button>
+          <button class="btn btn-sm btn-secondary" onclick="viewProjectLogs('${escapeHtml(p.name)}', '${escapeHtml(p.path)}')">${UI_ICONS.logs} Logs</button>
         </div>
       </div>
     `;
@@ -1526,9 +1768,11 @@ function renderProjects() {
 async function pullProjectGit(id) {
   const p = appState.projects.find(x => x.id === id);
   if (p) {
-    showToast(`Pulling git updates for ${p.name}...`);
-    const res = await runSSHCommand(`cd "${p.path}" && git pull origin ${p.branch} 2>&1`);
-    alert(`Git Pull Result:\n${res.stdout || res.stderr || 'Complete'}`);
+    showToast(`Pulling git updates for ${p.name}...`, 'info');
+    const res = await runSSHCommand(`cd ${shellSingleQuote(p.path)} && git pull origin ${shellSingleQuote(p.branch)} 2>&1`);
+    const output = (res.stdout || res.stderr || 'Complete').trim();
+    openModal(`Git Pull (${p.name})`, `<pre class="form-input font-mono" style="height: 220px; overflow-y: auto; font-size:11.5px;">${escapeHtml(output)}</pre>`);
+    showToast(res.exitCode === 0 ? `Updated ${p.name}` : `Git pull finished with warnings`, res.exitCode === 0 ? 'success' : 'warning');
   }
 }
 
@@ -1567,29 +1811,60 @@ function saveNewProject() {
 
 // 4. PM2
 async function fetchLivePM2() {
-  const res = await runSSHCommand(`pm2 jlist 2>/dev/null`);
+  const res = await runPM2Command(
+    `PM2_DIR="\${PM2_HOME:-$HOME/.pm2}"; ` +
+    `echo "===PM2_JUNK==="; ` +
+    `du -sh "$PM2_DIR/logs" 2>/dev/null | awk '{print $1}' || echo "0 B"; ` +
+    `echo "===PM2_JSON==="; ` +
+    `pm2 jlist 2>&1`
+  );
   const stdout = res.stdout || '';
+  const stderr = res.stderr || '';
 
-  const pm2List = [];
-  try {
-    const rawArr = JSON.parse(stdout);
-    if (Array.isArray(rawArr)) {
-      rawArr.forEach(p => {
-        pm2List.push({
-          id: p.pm_id,
-          name: p.name || 'app',
-          status: p.pm2_env ? p.pm2_env.status : 'unknown',
-          cpu: (p.monit && p.monit.cpu) ? p.monit.cpu : 0,
-          memory: (p.monit && p.monit.memory) ? Math.round(p.monit.memory / 1024 / 1024) : 0,
-          uptime: p.pm2_env && p.pm2_env.pm_uptime ? formatUptime(Date.now() - p.pm2_env.pm_uptime) : '0s',
-          restarts: p.pm2_env ? (p.pm2_env.restart_time || 0) : 0,
-          pid: p.pid || 0
-        });
-      });
-    }
-  } catch (e) {}
+  if (stdout.includes('__PM2_NOT_FOUND__') || res.exitCode === 127) {
+    appState.pm2 = [];
+    appState.pm2Status = 'not_found';
+    appState.pm2Error = 'PM2 binary not found in PATH, Homebrew, NVM, Volta, fnm, or global npm bins.';
+    appState.pm2JunkSize = 'N/A';
+    return;
+  }
+
+  const sections = splitTelemetrySections(stdout);
+  const junkSizeLine = (sections.PM2_JUNK || []).map(l => l.trim()).filter(Boolean)[0];
+  if (junkSizeLine) {
+    appState.pm2JunkSize = junkSizeLine;
+  }
+
+  const jsonPayload = sections.PM2_JSON ? sections.PM2_JSON.join('\n') : stdout;
+  const rawArr = extractJsonArray(jsonPayload);
+
+  if (!rawArr) {
+    appState.pm2 = [];
+    appState.pm2Status = 'error';
+    appState.pm2Error = (jsonPayload || stderr || 'Unable to parse PM2 process list').trim().slice(0, 300);
+    return;
+  }
+
+  const pm2List = rawArr.map(p => {
+    const env = p.pm2_env || {};
+    const monit = p.monit || {};
+    return {
+      id: p.pm_id,
+      name: p.name || 'app',
+      status: env.status || 'unknown',
+      cpu: typeof monit.cpu === 'number' ? monit.cpu : (parseFloat(monit.cpu) || 0),
+      memory: monit.memory ? Math.round(monit.memory / 1024 / 1024) : 0,
+      uptime: env.pm_uptime && env.status === 'online' ? formatUptime(Date.now() - env.pm_uptime) : '0s',
+      restarts: env.restart_time || 0,
+      pid: p.pid || 0,
+      outLog: env.pm_out_log_path || '',
+      errLog: env.pm_err_log_path || ''
+    };
+  });
 
   appState.pm2 = pm2List;
+  appState.pm2Status = 'ok';
+  appState.pm2Error = '';
 }
 
 function formatUptime(ms) {
@@ -1606,27 +1881,56 @@ function formatUptime(ms) {
 
 function renderPM2() {
   const container = document.getElementById('pm2Container');
-  let html = '';
+  const junkEl = document.getElementById('pm2JunkSize');
+  if (junkEl && appState.pm2JunkSize) junkEl.textContent = appState.pm2JunkSize;
+  if (!container) return;
 
-  if (appState.pm2.length === 0) {
+  if (!appState.isConnected) {
+    container.innerHTML = `<div style="text-align:center; padding:30px; color:var(--text-muted); font-size:12px;">Connect to a server to inspect PM2 processes.</div>`;
+    return;
+  }
+
+  if (appState.pm2Status === 'not_found') {
     container.innerHTML = `
-      <div style="text-align:center; padding:30px; color:var(--text-muted); font-size:12px;">
-        No active PM2 processes found.<br>Run <code>pm2 start app.js</code> on your server to manage Node.js processes here.
+      <div class="pm2-card" style="text-align:center; padding:22px 16px;">
+        <div class="item-title" style="margin-bottom:6px;">PM2 Not Found on Server</div>
+        <div class="item-sub" style="margin-bottom:12px;">${escapeHtml(appState.pm2Error || 'Install PM2 globally or ensure it is available in PATH / NVM / Homebrew.')}</div>
+        <button class="btn btn-sm btn-primary" onclick="refreshPM2()">Retry Detection</button>
       </div>
     `;
     return;
   }
 
+  if (appState.pm2Status === 'error') {
+    container.innerHTML = `
+      <div class="pm2-card" style="text-align:center; padding:22px 16px;">
+        <div class="item-title" style="margin-bottom:6px; color:#fca5a5;">PM2 Error</div>
+        <div class="item-sub" style="margin-bottom:12px; word-break:break-word;">${escapeHtml(appState.pm2Error)}</div>
+        <button class="btn btn-sm btn-primary" onclick="refreshPM2()">Retry</button>
+      </div>
+    `;
+    return;
+  }
+
+  if (appState.pm2.length === 0) {
+    container.innerHTML = renderEmptyState(
+      appState.processesLoaded ? 'No active PM2 processes' : 'Loading PM2 processes...',
+      appState.processesLoaded ? 'Run <code>pm2 start app.js</code> on your server to manage Node.js apps here.' : ''
+    );
+    return;
+  }
+
+  let html = '';
   appState.pm2.forEach(p => {
     const isOnline = p.status === 'online';
     html += `
       <div class="pm2-card">
         <div class="item-header">
           <div>
-            <div class="item-title">${p.id}. ${escapeHtml(p.name)}</div>
-            <div class="item-sub">PID: ${p.pid} • Uptime: ${p.uptime} • Restarts: ${p.restarts}</div>
+            <div class="item-title">${escapeHtml(String(p.id))}. ${escapeHtml(p.name)}</div>
+            <div class="item-sub">PID: ${escapeHtml(String(p.pid))} • Uptime: ${escapeHtml(p.uptime)} • Restarts: ${escapeHtml(String(p.restarts))}</div>
           </div>
-          <span class="badge ${isOnline ? 'badge-online' : 'badge-errored'}">${p.status}</span>
+          <span class="badge ${isOnline ? 'badge-online' : 'badge-errored'}">${escapeHtml(p.status)}</span>
         </div>
         <div class="item-stats-row">
           <div class="stat-box"><span class="stat-lbl">CPU</span><span class="stat-val" style="color:var(--accent-cyan);">${p.cpu}%</span></div>
@@ -1635,11 +1939,11 @@ function renderPM2() {
         </div>
         <div class="item-controls">
           ${isOnline ? 
-            `<button class="btn btn-sm btn-secondary" onclick="controlPM2(${p.id}, 'restart')">🔄 Restart</button>
-             <button class="btn btn-sm btn-danger-outline" onclick="controlPM2(${p.id}, 'stop')">⏹ Stop</button>` :
-            `<button class="btn btn-sm btn-primary" onclick="controlPM2(${p.id}, 'start')">▶ Start</button>`
+            `<button class="btn btn-sm btn-secondary" onclick="controlPM2(${Number(p.id)}, 'restart')">${UI_ICONS.restart} Restart</button>
+             <button class="btn btn-sm btn-danger-outline" onclick="controlPM2(${Number(p.id)}, 'stop')">${UI_ICONS.stop} Stop</button>` :
+            `<button class="btn btn-sm btn-primary" onclick="controlPM2(${Number(p.id)}, 'start')">${UI_ICONS.play} Start</button>`
           }
-          <button class="btn btn-sm btn-secondary" onclick="viewPM2Logs('${escapeHtml(p.name)}')">📋 Logs</button>
+          <button class="btn btn-sm btn-secondary" onclick="viewPM2Logs(${Number(p.id)})">${UI_ICONS.logs} Logs</button>
         </div>
       </div>
     `;
@@ -1649,43 +1953,75 @@ function renderPM2() {
 
 async function controlPM2(id, action) {
   showToast(`Executing pm2 ${action} ${id}...`);
-  await runSSHCommand(`pm2 ${action} ${id}`);
+  const res = await runPM2Command(`pm2 ${action} ${shellSingleQuote(String(id))} 2>&1`);
   await fetchLivePM2();
   renderPM2();
-  showToast(`PM2 process ${id} ${action}ed`);
+  const ok = res.exitCode === 0 && !(res.stdout || '').includes('__PM2_NOT_FOUND__');
+  showToast(ok ? `PM2 process ${id} ${action}ed` : (res.stdout || res.stderr || `PM2 ${action} failed`).trim(), !ok);
 }
 
 async function refreshPM2() {
+  appState.processesLoaded = true;
   await fetchLivePM2();
   renderPM2();
-  showToast('Refreshed live PM2 processes');
+  showToast(appState.pm2Status === 'ok' ? 'Refreshed live PM2 processes' : 'PM2 refresh finished', appState.pm2Status === 'error');
 }
 
 async function flushPM2Logs() {
-  await runSSHCommand(`pm2 flush`);
-  showToast('Flushed PM2 log files');
+  const res = await runPM2Command(`pm2 flush 2>&1`);
+  const ok = res.exitCode === 0;
+  if (ok) {
+    appState.pm2JunkSize = '0 B';
+    const junkEl = document.getElementById('pm2JunkSize');
+    if (junkEl) junkEl.textContent = '0 B';
+  }
+  showToast(ok ? 'Flushed PM2 log files' : (res.stdout || res.stderr || 'PM2 flush failed').trim(), !ok);
 }
 
 async function cleanPM2Disk() {
-  await runSSHCommand(`pm2 cleardump`);
-  const junkEl = document.getElementById('pm2JunkSize');
-  if (junkEl) junkEl.innerText = '0 B';
-  showToast('PM2 disk space reclaimed');
+  const res = await runPM2Command(`pm2 cleardump 2>&1`);
+  const ok = res.exitCode === 0;
+  if (ok) {
+    await fetchLivePM2();
+    renderPM2();
+  }
+  showToast(ok ? 'PM2 disk space reclaimed' : (res.stdout || res.stderr || 'PM2 clean failed').trim(), !ok);
 }
 
-async function viewPM2Logs(name) {
-  showToast(`Fetching PM2 logs for ${name}...`);
-  const res = await runSSHCommand(`pm2 logs "${name}" --lines 40 --raw --nostream 2>&1`);
-  openModal(`PM2 Logs (${name})`, `<pre class="form-input font-mono" style="height:220px; overflow-y:auto;">${escapeHtml(res.stdout || res.stderr || 'No logs found')}</pre>`);
+async function viewPM2Logs(procId) {
+  const proc = appState.pm2.find(x => Number(x.id) === Number(procId));
+  const titleName = proc ? proc.name : String(procId);
+  showToast(`Fetching PM2 logs for ${titleName}...`);
+
+  let logText = '';
+  if (proc && (proc.outLog || proc.errLog)) {
+    const parts = [];
+    if (proc.outLog) parts.push(`[ -s ${shellSingleQuote(proc.outLog)} ] && echo "--- STDOUT ---" && tail -n 35 ${shellSingleQuote(proc.outLog)}`);
+    if (proc.errLog) parts.push(`[ -s ${shellSingleQuote(proc.errLog)} ] && echo "--- STDERR ---" && tail -n 25 ${shellSingleQuote(proc.errLog)}`);
+    const fastRes = await runSSHCommand(parts.join('; '), { skipSudo: appState.pm2UseSudo === false });
+    logText = (fastRes.stdout || '').trim();
+  }
+
+  if (!logText) {
+    const res = await runPM2Command(`pm2 logs ${shellSingleQuote(String(procId))} --lines 40 --raw --nostream 2>&1`);
+    logText = (res.stdout || res.stderr || '').trim();
+  }
+
+  openModal(`PM2 Logs (${titleName})`, `<pre class="form-input font-mono" style="height:220px; overflow-y:auto;">${escapeHtml(logText || 'No logs found')}</pre>`);
 }
 
 // 5. Docker
 async function fetchLiveDocker() {
-  const psRes = await runSSHCommand(`docker ps -a --format '{"id":"{{.ID}}","name":"{{.Names}}","image":"{{.Image}}","status":"{{.Status}}","ports":"{{.Ports}}","state":"{{.State}}"}' 2>/dev/null`);
-  const imgRes = await runSSHCommand(`docker images --format '{"id":"{{.ID}}","repo":"{{.Repository}}","tag":"{{.Tag}}","size":"{{.Size}}","created":"{{.CreatedAt}}"}' 2>/dev/null`);
+  const dockerCmd = `${buildRemotePathSetup('docker')}` +
+    `echo "===DOCKER_PS==="; ` +
+    `docker ps -a --format '{"id":"{{.ID}}","name":"{{.Names}}","image":"{{.Image}}","status":"{{.Status}}","ports":"{{.Ports}}","state":"{{.State}}"}' 2>/dev/null; ` +
+    `echo "===DOCKER_IMG==="; ` +
+    `docker images --format '{"id":"{{.ID}}","repo":"{{.Repository}}","tag":"{{.Tag}}","size":"{{.Size}}","created":"{{.CreatedAt}}"}' 2>/dev/null`;
+  const res = await runSSHCommand(dockerCmd);
+  const sections = splitTelemetrySections(res.stdout || '');
 
   const containerList = [];
-  (psRes.stdout || '').split('\n').filter(Boolean).forEach(line => {
+  (sections.DOCKER_PS || []).filter(Boolean).forEach(line => {
     try {
       const parsed = JSON.parse(line);
       containerList.push({
@@ -1702,7 +2038,7 @@ async function fetchLiveDocker() {
   });
 
   const imageList = [];
-  (imgRes.stdout || '').split('\n').filter(Boolean).forEach(line => {
+  (sections.DOCKER_IMG || []).filter(Boolean).forEach(line => {
     try {
       const parsed = JSON.parse(line);
       imageList.push({
@@ -1737,12 +2073,32 @@ function switchProcSegment(seg) {
   setVis('procImagesView', seg === 'images');
 }
 
-async function refreshProcessesTab() {
+let _processesFetchPromise = null;
+
+async function refreshProcessesTab(options = {}) {
   if (!appState.isConnected) return;
-  await Promise.all([fetchLivePM2(), fetchLiveDocker()]);
-  renderPM2();
-  renderDocker();
-  showToast('Refreshed processes & containers');
+  if (_processesFetchPromise) return _processesFetchPromise;
+
+  const spinIcon = document.getElementById('iconProcRefreshSpin');
+  if (spinIcon && !options.silent) spinIcon.classList.add('is-spinning');
+
+  _processesFetchPromise = (async () => {
+    await Promise.all([fetchLivePM2(), fetchLiveDocker()]);
+    appState.processesLoaded = true;
+    appState.lastProcessesFetch = Date.now();
+    renderPM2();
+    renderDocker();
+    if (!options.silent) {
+      showToast('Processes & containers updated', 'success');
+    }
+  })();
+
+  try {
+    await _processesFetchPromise;
+  } finally {
+    if (spinIcon) spinIcon.classList.remove('is-spinning');
+    _processesFetchPromise = null;
+  }
 }
 
 function renderDocker() {
@@ -1750,7 +2106,7 @@ function renderDocker() {
   let cHtml = '';
 
   if (appState.dockerContainers.length === 0) {
-    cHtml = `<div style="text-align:center; padding:30px; color:var(--text-muted); font-size:12px;">No Docker containers found on server.</div>`;
+    cHtml = renderEmptyState('No Docker containers', 'No containers found on this remote host.');
   } else {
     appState.dockerContainers.forEach(c => {
       const isRunning = c.state === 'running';
@@ -1758,18 +2114,18 @@ function renderDocker() {
         <div class="docker-card">
           <div class="item-header">
             <div>
-              <div class="item-title">📦 ${escapeHtml(c.name)}</div>
+              <div class="item-title"><span class="item-title-icon">${UI_ICONS.box}</span>${escapeHtml(c.name)}</div>
               <div class="item-sub">${escapeHtml(c.image)} • ${escapeHtml(c.ports.join(', '))}</div>
             </div>
             <span class="badge ${isRunning ? 'badge-running' : 'badge-stopped'}">${escapeHtml(c.status)}</span>
           </div>
           <div class="item-controls" style="margin-top: 10px;">
             ${isRunning ? 
-              `<button class="btn btn-sm btn-secondary" onclick="controlDocker('${c.id}', 'restart')">🔄 Restart</button>
-               <button class="btn btn-sm btn-danger-outline" onclick="controlDocker('${c.id}', 'stop')">⏹ Stop</button>` :
-              `<button class="btn btn-sm btn-primary" onclick="controlDocker('${c.id}', 'start')">▶ Start</button>`
+              `<button class="btn btn-sm btn-secondary" onclick="controlDocker('${c.id}', 'restart')">${UI_ICONS.restart} Restart</button>
+               <button class="btn btn-sm btn-danger-outline" onclick="controlDocker('${c.id}', 'stop')">${UI_ICONS.stop} Stop</button>` :
+              `<button class="btn btn-sm btn-primary" onclick="controlDocker('${c.id}', 'start')">${UI_ICONS.play} Start</button>`
             }
-            <button class="btn btn-sm btn-secondary" onclick="viewDockerLogs('${c.id}', '${escapeHtml(c.name)}')">📋 Logs</button>
+            <button class="btn btn-sm btn-secondary" onclick="viewDockerLogs('${c.id}', '${escapeHtml(c.name)}')">${UI_ICONS.logs} Logs</button>
           </div>
         </div>
       `;
@@ -1780,7 +2136,7 @@ function renderDocker() {
   const iContainer = document.getElementById('dockerImagesContainer');
   let iHtml = '';
   if (appState.dockerImages.length === 0) {
-    iHtml = `<div style="text-align:center; padding:30px; color:var(--text-muted); font-size:12px;">No Docker images found on server.</div>`;
+    iHtml = renderEmptyState('No Docker images', 'Pull an image on the server to see it listed here.');
   } else {
     appState.dockerImages.forEach(img => {
       iHtml += `
@@ -1799,26 +2155,33 @@ function renderDocker() {
 }
 
 async function controlDocker(id, action) {
-  showToast(`Executing docker ${action} ${id}...`);
-  await runSSHCommand(`docker ${action} ${id}`);
+  showToast(`Executing docker ${action} ${id}...`, 'info');
+  const res = await runSSHCommand(`${buildRemotePathSetup('docker')}docker ${action} ${shellSingleQuote(id)} 2>&1`);
   await fetchLiveDocker();
   renderDocker();
-  showToast(`Container ${action}ed`);
+  const ok = res.exitCode === 0;
+  showToast(ok ? `Container ${action}ed` : (res.stdout || res.stderr || `Docker ${action} failed`).trim(), ok ? 'success' : 'error');
 }
 
-async function pruneDockerSystem() {
-  if (confirm('Prune unused Docker resources?')) {
-    showToast('Pruning Docker resources...');
-    await runSSHCommand(`docker system prune -f`);
-    await fetchLiveDocker();
-    renderDocker();
-    showToast('Docker system pruned');
-  }
+function pruneDockerSystem() {
+  showConfirmModal({
+    title: 'Prune Docker System',
+    message: 'Remove all stopped containers, unused networks, and dangling images?',
+    confirmText: 'Prune Unused',
+    danger: true,
+    onConfirm: async () => {
+      showToast('Pruning Docker resources...', 'info');
+      const res = await runSSHCommand(`${buildRemotePathSetup('docker')}docker system prune -f 2>&1`);
+      await fetchLiveDocker();
+      renderDocker();
+      showToast(res.exitCode === 0 ? 'Docker system pruned' : (res.stdout || res.stderr || 'Prune failed').trim(), res.exitCode === 0 ? 'success' : 'error');
+    }
+  });
 }
 
 async function viewDockerLogs(id, name) {
   showToast(`Fetching container logs...`);
-  const res = await runSSHCommand(`docker logs --tail 80 "${id}" 2>&1`);
+  const res = await runSSHCommand(`${buildRemotePathSetup('docker')}docker logs --tail 80 ${shellSingleQuote(id)} 2>&1`);
   openModal(`Docker Logs (${name})`, `<pre class="form-input font-mono" style="height:220px; overflow-y:auto;">${escapeHtml(res.stdout || res.stderr || 'No logs found')}</pre>`);
 }
 
@@ -1846,7 +2209,7 @@ async function sendTermCmd(cmd) {
     return;
   }
 
-  const res = await runSSHCommand(cmd);
+  const res = await runSSHCommand(`${buildRemotePathSetup('pm2')}${cmd}`);
   const outText = res.stdout || res.stderr || (res.exitCode === 0 ? 'Command completed (exit code 0)' : `Command failed (exit code ${res.exitCode})`);
 
   output.insertAdjacentHTML('beforeend', `<div class="term-line">${escapeHtml(outText)}</div>`);
@@ -1879,79 +2242,280 @@ function switchTab(tabId) {
   document.querySelectorAll('.tab-page').forEach(el => el.classList.remove('active'));
   const activePage = document.getElementById(`tab-${tabId}`);
   if (activePage) activePage.classList.add('active');
+
+  if (!appState.isConnected) return;
+  const now = Date.now();
+  if (tabId === 'dashboard' && now - appState.lastDashboardFetch > 3000) {
+    loadRealServerData();
+  } else if (tabId === 'processes') {
+    renderPM2();
+    renderDocker();
+    if (!appState.processesLoaded || now - appState.lastProcessesFetch > 10000) {
+      refreshProcessesTab({ silent: true });
+    }
+  } else if (tabId === 'files' && !appState.filesLoaded) {
+    fetchLiveFiles().then(renderFiles);
+  } else if (tabId === 'more' && !appState.projectsLoaded) {
+    fetchLiveProjects().then(renderProjects);
+  }
 }
 
-// Auto Polling
+// Auto Polling (non-overlapping)
 function updatePollingInterval() {
   const el = document.getElementById('cfgInterval');
-  if (el) appState.pollingInterval = parseInt(el.value) || 5;
+  if (el) appState.pollingInterval = parseInt(el.value, 10);
+  if (isNaN(appState.pollingInterval)) appState.pollingInterval = 5;
   startPolling();
-  showToast(`Polling set to ${appState.pollingInterval}s`);
+  showToast(appState.pollingInterval > 0 ? `Polling set to ${appState.pollingInterval}s` : 'Auto-polling disabled');
+}
+
+function stopPolling() {
+  if (appState.pollingTimer) {
+    clearTimeout(appState.pollingTimer);
+    appState.pollingTimer = null;
+  }
 }
 
 function startPolling() {
-  if (appState.pollingTimer) clearInterval(appState.pollingTimer);
-  if (appState.pollingInterval > 0) {
-    appState.pollingTimer = setInterval(async () => {
-      if (appState.isConnected && appState.currentTab === 'dashboard') {
-        await refreshDashboard();
+  stopPolling();
+  if (appState.pollingInterval <= 0 || !appState.isConnected) return;
+
+  const scheduleNext = () => {
+    stopPolling();
+    if (appState.pollingInterval <= 0 || !appState.isConnected) return;
+    appState.pollingTimer = setTimeout(async () => {
+      if (appState.isConnected) {
+        if (appState.currentTab === 'dashboard') {
+          await loadRealServerData();
+        } else if (appState.currentTab === 'processes') {
+          await refreshProcessesTab({ silent: true });
+        }
       }
+      scheduleNext();
     }, appState.pollingInterval * 1000);
-  }
+  };
+
+  scheduleNext();
 }
 
 // Helpers & Modals
+let _modalCloseTimer = null;
+
 function openModal(title, contentHtml) {
+  const container = document.getElementById('toastContainer');
+  if (container) {
+    container.querySelectorAll('.toast-item[data-toast-type="info"]:not(.toast-exit)').forEach(t => dismissToast(t));
+  }
+  const overlay = document.getElementById('modalOverlay');
+  if (!overlay) return;
+  if (_modalCloseTimer) {
+    clearTimeout(_modalCloseTimer);
+    _modalCloseTimer = null;
+  }
+  overlay.classList.remove('closing');
   document.getElementById('modalTitle').innerText = title;
   document.getElementById('modalBody').innerHTML = contentHtml;
-  document.getElementById('modalOverlay').classList.add('active');
+  overlay.classList.add('active');
 }
 
 function closeModal() {
-  document.getElementById('modalOverlay').classList.remove('active');
+  const overlay = document.getElementById('modalOverlay');
+  if (!overlay || !overlay.classList.contains('active')) return;
+  overlay.classList.add('closing');
+  if (_modalCloseTimer) clearTimeout(_modalCloseTimer);
+  _modalCloseTimer = setTimeout(() => {
+    overlay.classList.remove('active', 'closing');
+    _modalCloseTimer = null;
+  }, 190);
 }
 
-function showToast(msg, isError = false) {
-  const existing = document.querySelector('.toast-banner');
-  if (existing) existing.remove();
+let _pendingConfirmCallback = null;
 
-  const isErr = isError || /error|fail|failed|failure|fatal|denied/i.test(msg);
-
-  const toast = document.createElement('div');
-  toast.className = 'toast-banner';
-  toast.style.cssText = `
-    position: fixed; top: 70px; left: 50%; transform: translateX(-50%);
-    background: ${isErr ? 'rgba(220, 38, 38, 0.95)' : 'rgba(6, 182, 212, 0.95)'};
-    color: #ffffff;
-    padding: 8px 14px; border-radius: 20px; font-size: 12px; font-weight: 700;
-    z-index: 2000; box-shadow: 0 4px 14px rgba(0,0,0,0.5);
-    display: inline-flex; align-items: center; gap: 8px;
-    animation: fadeInOut ${isErr ? '6s' : '2.5s'} forwards;
+function showConfirmModal({ title = 'Confirm Action', message = '', confirmText = 'Confirm', cancelText = 'Cancel', danger = false, onConfirm }) {
+  _pendingConfirmCallback = typeof onConfirm === 'function' ? onConfirm : null;
+  const html = `
+    <div class="confirm-dialog-body">
+      <p class="confirm-dialog-msg">${escapeHtml(message)}</p>
+      <div class="confirm-dialog-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">${escapeHtml(cancelText)}</button>
+        <button type="button" class="btn ${danger ? 'btn-danger' : 'btn-primary'}" onclick="executePendingConfirm()">${escapeHtml(confirmText)}</button>
+      </div>
+    </div>
   `;
+  openModal(title, html);
+}
 
-  const textSpan = document.createElement('span');
-  textSpan.innerText = msg;
-  toast.appendChild(textSpan);
+function executePendingConfirm() {
+  const cb = _pendingConfirmCallback;
+  _pendingConfirmCallback = null;
+  closeModal();
+  if (cb) cb();
+}
 
-  if (isErr) {
-    const copyBtn = document.createElement('button');
-    copyBtn.innerText = 'Copy';
-    copyBtn.style.cssText = `
-      background: rgba(255, 255, 255, 0.25); border: none; color: #ffffff;
-      padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700;
-      cursor: pointer; flex-shrink: 0;
-    `;
-    copyBtn.onclick = (e) => {
-      e.stopPropagation();
-      copyTextToClipboard(msg, (ok) => {
-        copyBtn.innerText = ok ? '✓ Copied' : 'Failed';
-        setTimeout(() => { copyBtn.innerText = 'Copy'; }, 2000);
-      });
-    };
-    toast.appendChild(copyBtn);
+const TOAST_ICONS = {
+  success: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
+  error: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>',
+  warning: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+  info: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>'
+};
+
+const TOAST_LABELS = {
+  success: 'Success',
+  error: 'Error',
+  warning: 'Notice',
+  info: 'Status'
+};
+
+function resolveToastType(msg, typeOrIsError) {
+  if (typeof typeOrIsError === 'string' && TOAST_ICONS[typeOrIsError]) {
+    return typeOrIsError;
+  }
+  if (typeOrIsError === true) return 'error';
+  const text = String(msg || '');
+  if (/error|fail|failed|failure|fatal|denied|invalid|refused|timed out/i.test(text)) return 'error';
+  if (/warning|caution|requires root|no saved/i.test(text)) return 'warning';
+  if (/\.\.\.$|…$/.test(text.trim())) return 'info';
+  if (/connected|saved|created|deleted|removed|exported|imported|copied|reloaded|restarted|flushed|reclaimed|pruned|refreshed|updated|synced|started|stopped|added|loaded key|polling set/i.test(text)) {
+    return 'success';
+  }
+  return 'info';
+}
+
+function dismissToast(toast) {
+  if (!toast || toast.dataset.dismissing === '1') return;
+  toast.dataset.dismissing = '1';
+  if (toast._dismissTimer) {
+    clearTimeout(toast._dismissTimer);
+    toast._dismissTimer = null;
+  }
+  toast.classList.add('toast-exit');
+  const removeNode = () => {
+    if (toast.parentNode) toast.parentNode.removeChild(toast);
+  };
+  toast.addEventListener('animationend', removeNode, { once: true });
+  setTimeout(removeNode, 280);
+}
+
+function showToast(msg, typeOrIsError = false, options = {}) {
+  const container = document.getElementById('toastContainer') || document.body;
+  const type = resolveToastType(msg, typeOrIsError);
+  const defaultDuration = type === 'error' ? 5200 : (type === 'warning' ? 3800 : 2800);
+  const duration = typeof options.duration === 'number' ? options.duration : defaultDuration;
+
+  // Dismiss transient progress toasts and cap stack at 3 items so notifications never pile up
+  const activeToasts = Array.from(container.querySelectorAll('.toast-item:not(.toast-exit)'));
+  activeToasts.forEach(t => {
+    if (t.dataset.toastType === 'info' && type !== 'info') {
+      dismissToast(t);
+    }
+  });
+  const remaining = Array.from(container.querySelectorAll('.toast-item:not(.toast-exit)'));
+  while (remaining.length >= 3) {
+    dismissToast(remaining.shift());
   }
 
-  document.body.appendChild(toast);
+  const toast = document.createElement('div');
+  toast.className = `toast-item toast-${type}`;
+  toast.dataset.toastType = type;
+  toast.style.setProperty('--toast-duration', `${duration}ms`);
+
+  const iconEl = document.createElement('div');
+  iconEl.className = 'toast-icon';
+  iconEl.innerHTML = TOAST_ICONS[type];
+
+  const bodyEl = document.createElement('div');
+  bodyEl.className = 'toast-body';
+
+  const labelEl = document.createElement('div');
+  labelEl.className = 'toast-label';
+  labelEl.textContent = options.title || TOAST_LABELS[type];
+
+  const msgEl = document.createElement('div');
+  msgEl.className = 'toast-msg';
+  msgEl.textContent = String(msg || '');
+
+  bodyEl.appendChild(labelEl);
+  bodyEl.appendChild(msgEl);
+
+  const actionsEl = document.createElement('div');
+  actionsEl.className = 'toast-actions';
+
+  if (type === 'error') {
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'toast-copy-btn';
+    copyBtn.textContent = 'Copy';
+    copyBtn.onclick = (e) => {
+      e.stopPropagation();
+      copyTextToClipboard(String(msg || ''), (ok) => {
+        copyBtn.textContent = ok ? 'Copied' : 'Failed';
+        setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1800);
+      });
+    };
+    actionsEl.appendChild(copyBtn);
+  }
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'toast-close-btn';
+  closeBtn.setAttribute('aria-label', 'Dismiss notification');
+  closeBtn.innerHTML = '&times;';
+  closeBtn.onclick = (e) => {
+    e.stopPropagation();
+    dismissToast(toast);
+  };
+  actionsEl.appendChild(closeBtn);
+
+  const progressEl = document.createElement('div');
+  progressEl.className = 'toast-progress';
+
+  toast.appendChild(iconEl);
+  toast.appendChild(bodyEl);
+  toast.appendChild(actionsEl);
+  toast.appendChild(progressEl);
+
+  let remainingMs = duration;
+  let startedAt = Date.now();
+
+  const scheduleDismiss = (ms) => {
+    if (toast._dismissTimer) clearTimeout(toast._dismissTimer);
+    startedAt = Date.now();
+    toast._dismissTimer = setTimeout(() => dismissToast(toast), Math.max(250, ms));
+  };
+
+  toast.addEventListener('pointerenter', () => {
+    if (toast.dataset.dismissing === '1') return;
+    toast.classList.add('is-paused');
+    if (toast._dismissTimer) {
+      clearTimeout(toast._dismissTimer);
+      toast._dismissTimer = null;
+    }
+    remainingMs = Math.max(400, remainingMs - (Date.now() - startedAt));
+  });
+
+  toast.addEventListener('pointerleave', () => {
+    if (toast.dataset.dismissing === '1') return;
+    toast.classList.remove('is-paused');
+    scheduleDismiss(remainingMs);
+  });
+
+  // Swipe up to dismiss on mobile touch
+  let touchStartY = null;
+  toast.addEventListener('touchstart', (e) => {
+    if (e.touches && e.touches[0]) touchStartY = e.touches[0].clientY;
+  }, { passive: true });
+  toast.addEventListener('touchmove', (e) => {
+    if (touchStartY !== null && e.touches && e.touches[0]) {
+      const dy = e.touches[0].clientY - touchStartY;
+      if (dy < -24) {
+        touchStartY = null;
+        dismissToast(toast);
+      }
+    }
+  }, { passive: true });
+
+  container.appendChild(toast);
+  scheduleDismiss(duration);
 }
 
 function escapeHtml(str) {
