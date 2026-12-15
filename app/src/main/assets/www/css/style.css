@@ -1639,9 +1639,33 @@ body {
 }
 .icon-dir { background: rgba(245, 158, 11, 0.16); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.25); }
 .icon-file { background: rgba(6, 182, 212, 0.15); color: #38bdf8; border: 1px solid rgba(6, 182, 212, 0.25); }
+.icon-sh { background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.28); }
 .file-details { display: flex; flex-direction: column; overflow: hidden; }
 .file-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .file-meta { font-size: 10px; color: var(--text-muted); font-family: var(--font-code); }
+.file-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: 8px; }
+.btn-run-sh {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(16, 185, 129, 0.34);
+  background: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s var(--ease-spring);
+}
+.btn-run-sh:hover { background: rgba(16, 185, 129, 0.24); border-color: rgba(16, 185, 129, 0.5); color: #a7f3d0; }
+.btn-run-sh:active { transform: scale(0.95); }
+.btn-run-sh-inline {
+  border-color: rgba(16, 185, 129, 0.36);
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.12);
+}
 .btn-delete-file { color: var(--text-muted); transition: color 0.16s ease, background 0.16s ease; }
 .btn-delete-file:hover { color: #f87171; background: rgba(239, 68, 68, 0.14); }
 
@@ -1971,6 +1995,11 @@ input:checked + .slider:before { transform: translateX(20px); }
   color: var(--accent-cyan);
   border: 1px solid rgba(6, 182, 212, 0.28);
 }
+.shortcut-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 .btn-clear-shortcuts {
   background: transparent;
   border: none;
@@ -1983,6 +2012,16 @@ input:checked + .slider:before { transform: translateX(20px); }
   transition: color 0.15s ease, background 0.15s ease;
 }
 .btn-clear-shortcuts:hover { color: var(--text-primary); background: rgba(255, 255, 255, 0.06); }
+.btn-add-shortcut {
+  color: var(--accent-cyan);
+  background: rgba(6, 182, 212, 0.1);
+  border: 1px solid rgba(6, 182, 212, 0.24);
+  padding: 2px 8px;
+}
+.btn-add-shortcut:hover {
+  color: #67e8f9;
+  background: rgba(6, 182, 212, 0.18);
+}
 
 .recent-shortcuts-list {
   display: flex;
@@ -2003,6 +2042,10 @@ input:checked + .slider:before { transform: translateX(20px); }
   cursor: pointer;
   box-shadow: var(--shadow-sm), inset 0 1px 0 rgba(255, 255, 255, 0.04);
   transition: transform 0.16s var(--ease-spring), background 0.18s ease, border-color 0.18s ease, opacity 0.18s ease;
+}
+.shortcut-card.is-pinned {
+  border-color: rgba(6, 182, 212, 0.34);
+  background: linear-gradient(135deg, rgba(6, 182, 212, 0.07), var(--bg-card));
 }
 .shortcut-card:hover { background: var(--bg-card-hover); border-color: var(--border-highlight); transform: translateY(-1px); }
 .shortcut-card:active { transform: scale(0.985); }
@@ -2032,6 +2075,12 @@ input:checked + .slider:before { transform: translateX(20px); }
   flex-direction: column;
   gap: 2px;
 }
+.shortcut-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
 .shortcut-title {
   font-size: 13px;
   font-weight: 700;
@@ -2039,6 +2088,19 @@ input:checked + .slider:before { transform: translateX(20px); }
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
+}
+.shortcut-pin-tag {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: #67e8f9;
+  background: rgba(6, 182, 212, 0.14);
+  border: 1px solid rgba(6, 182, 212, 0.28);
+  padding: 0 5px;
+  border-radius: 5px;
+  flex-shrink: 0;
 }
 .shortcut-sub {
   font-size: 11px;
@@ -2047,6 +2109,40 @@ input:checked + .slider:before { transform: translateX(20px); }
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.shortcut-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.shortcut-pin-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.12s var(--ease-spring);
+}
+.shortcut-pin-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-primary);
+}
+.shortcut-pin-btn:active { transform: scale(0.92); }
+.shortcut-pin-btn.is-pinned {
+  color: #67e8f9;
+  background: rgba(6, 182, 212, 0.16);
+  border-color: rgba(6, 182, 212, 0.36);
+}
+.shortcut-pin-btn.is-pinned svg {
+  fill: rgba(34, 211, 238, 0.25);
 }
 .shortcut-run-badge {
   display: inline-flex;
@@ -2661,12 +2757,12 @@ input:checked + .slider:before { transform: translateX(20px); }
 .pm2-top-actions {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   flex-shrink: 0;
 }
 .pm2-icon-btn {
-  width: 31px;
-  height: 31px;
+  width: 29px;
+  height: 29px;
   padding: 0;
   border-radius: 8px;
   display: inline-flex;
@@ -2680,8 +2776,8 @@ input:checked + .slider:before { transform: translateX(20px); }
   transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s var(--ease-spring);
 }
 .pm2-icon-btn svg {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   display: block;
 }
 .pm2-icon-btn:hover {
@@ -2690,6 +2786,20 @@ input:checked + .slider:before { transform: translateX(20px); }
   color: var(--text-primary);
 }
 .pm2-icon-btn:active { transform: scale(0.93); }
+.pm2-icon-btn.is-deploy {
+  color: #67e8f9;
+  background: rgba(6, 182, 212, 0.13);
+  border-color: rgba(6, 182, 212, 0.32);
+}
+.pm2-icon-btn.is-deploy:hover {
+  background: rgba(6, 182, 212, 0.24);
+  border-color: rgba(6, 182, 212, 0.5);
+  color: #a5f3fc;
+}
+.pm2-icon-btn.is-deploy:disabled {
+  opacity: 0.75;
+  cursor: wait;
+}
 .pm2-icon-btn.is-danger {
   color: #fca5a5;
   background: rgba(239, 68, 68, 0.11);
@@ -2711,7 +2821,50 @@ input:checked + .slider:before { transform: translateX(20px); }
   color: #a7f3d0;
 }
 .pm2-icon-btn.pm2-icon-more {
-  width: 28px;
+  width: 27px;
+}
+
+.exec-modal-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.exec-modal-path {
+  font-size: 11px;
+  color: var(--accent-cyan);
+  background: rgba(6, 182, 212, 0.08);
+  border: 1px solid rgba(6, 182, 212, 0.2);
+  padding: 5px 8px;
+  border-radius: 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+.exec-running-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(6, 182, 212, 0.1);
+  border: 1px solid rgba(6, 182, 212, 0.24);
+  color: #67e8f9;
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.exec-output-pre {
+  height: 230px;
+  overflow-y: auto;
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 0;
 }
 .badge-warning {
   background: rgba(245, 158, 11, 0.15);
@@ -5656,6 +5809,55 @@ input:checked + .slider:before { transform: translateX(20px); }
 }
 :root[data-theme="light"] .ai-followup-btn:hover {
   background: rgba(8, 145, 178, 0.15);
+}
+:root[data-theme="light"] .icon-sh {
+  background: rgba(5, 150, 105, 0.12);
+  color: #047857;
+  border-color: rgba(5, 150, 105, 0.28);
+}
+:root[data-theme="light"] .btn-run-sh,
+:root[data-theme="light"] .btn-run-sh-inline {
+  background: rgba(5, 150, 105, 0.12);
+  border-color: rgba(5, 150, 105, 0.32);
+  color: #047857;
+}
+:root[data-theme="light"] .btn-run-sh:hover {
+  background: rgba(5, 150, 105, 0.2);
+  color: #065f46;
+}
+:root[data-theme="light"] .pm2-icon-btn.is-deploy {
+  color: #0e7490;
+  background: rgba(8, 145, 178, 0.1);
+  border-color: rgba(8, 145, 178, 0.3);
+}
+:root[data-theme="light"] .pm2-icon-btn.is-deploy:hover {
+  background: rgba(8, 145, 178, 0.18);
+  color: #155e75;
+}
+:root[data-theme="light"] .shortcut-card.is-pinned {
+  border-color: rgba(8, 145, 178, 0.35);
+  background: linear-gradient(135deg, rgba(8, 145, 178, 0.06), #ffffff);
+}
+:root[data-theme="light"] .shortcut-pin-tag,
+:root[data-theme="light"] .shortcut-pin-btn.is-pinned {
+  color: #0e7490;
+  background: rgba(8, 145, 178, 0.12);
+  border-color: rgba(8, 145, 178, 0.3);
+}
+:root[data-theme="light"] .shortcut-pin-btn {
+  background: #f1f5f9;
+  border-color: rgba(15, 23, 42, 0.12);
+}
+:root[data-theme="light"] .btn-add-shortcut {
+  color: #0e7490;
+  background: rgba(8, 145, 178, 0.1);
+  border-color: rgba(8, 145, 178, 0.24);
+}
+:root[data-theme="light"] .exec-modal-path,
+:root[data-theme="light"] .exec-running-banner {
+  color: #0e7490;
+  background: rgba(8, 145, 178, 0.08);
+  border-color: rgba(8, 145, 178, 0.22);
 }
 
 

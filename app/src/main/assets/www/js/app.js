@@ -42,6 +42,7 @@ let appState = {
   lastDashboardFetch: 0,
   lastProcessesFetch: 0,
   recentActionsByServer: {},
+  pinnedActionsByServer: {},
   moreFeature: null,
   tunnelSegment: 'saved',
   nginx: { installed: true, active: false, version: '', sites: [], layout: 'debian', sitesDir: '/etc/nginx/sites-available', enabledDir: '/etc/nginx/sites-enabled', loaded: false, error: '' },
@@ -72,7 +73,9 @@ const AI_KEYS_STORAGE_KEY = 'ops_ai_keys_v1';
 const TUNNELS_STORAGE_KEY = 'ops_tunnels_v1';
 const CUSTOM_PROJECTS_STORAGE_KEY = 'ops_custom_projects_v1';
 const MAX_RECENT_SHORTCUTS = 5;
+const PINNED_ACTIONS_STORAGE_KEY = 'ops_pinned_shortcuts_v1';
 const _runningShortcuts = new Set();
+const _deployingPM2 = new Set();
 const _revealedSecretIds = new Set();
 
 // Default Preset Servers (Empty - no dummy credentials)
@@ -101,6 +104,7 @@ document.addEventListener('DOMContentLoaded', () => {
   loadThemePref();
   loadSavedServers();
   loadRecentActions();
+  loadPinnedActions();
   loadPollingIntervalPref();
   loadMoreVaultsFromStorage();
   renderColorSwatches();
@@ -1274,6 +1278,10 @@ async function runSSHCommand(cmd, options = {}) {
 
   if (window.AndroidSSH) {
     try {
+      const timeoutMs = Number(options.timeoutMs);
+      if (Number.isFinite(timeoutMs) && timeoutMs > 0 && typeof window.AndroidSSH.execCommandWithTimeoutAsync === 'function') {
+        return await callNativeSSHAsync('execCommandWithTimeout', [finalCmd, Math.round(timeoutMs)]);
+      }
       return await callNativeSSHAsync('execCommand', [finalCmd]);
     } catch (e) {
       return { success: false, stdout: '', stderr: e.message || String(e), exitCode: 1 };
@@ -1873,11 +1881,42 @@ function saveRecentActions() {
   } catch (e) {}
 }
 
+function loadPinnedActions() {
+  try {
+    const raw = localStorage.getItem(PINNED_ACTIONS_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    appState.pinnedActionsByServer = (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+  } catch (e) {
+    appState.pinnedActionsByServer = {};
+  }
+}
+
+function savePinnedActions() {
+  try {
+    localStorage.setItem(PINNED_ACTIONS_STORAGE_KEY, JSON.stringify(appState.pinnedActionsByServer || {}));
+  } catch (e) {}
+}
+
+function getActivePinnedActions() {
+  const key = getServerActionKey(appState.activeServer);
+  if (!key) return [];
+  const list = appState.pinnedActionsByServer[key];
+  return Array.isArray(list) ? list : [];
+}
+
 function getActiveRecentActions() {
   const key = getServerActionKey(appState.activeServer);
   if (!key) return [];
+  const pinnedIds = new Set(getActivePinnedActions().map(item => item && item.id).filter(Boolean));
   const list = appState.recentActionsByServer[key];
-  return Array.isArray(list) ? list.slice(0, MAX_RECENT_SHORTCUTS) : [];
+  if (!Array.isArray(list)) return [];
+  return list.filter(item => item && !pinnedIds.has(item.id)).slice(0, MAX_RECENT_SHORTCUTS);
+}
+
+function getActiveDashboardShortcuts() {
+  const pinned = getActivePinnedActions().map(item => ({ ...item, isPinned: true }));
+  const recent = getActiveRecentActions().map(item => ({ ...item, isPinned: false }));
+  return [...pinned, ...recent];
 }
 
 function capitalizeWord(str) {
@@ -1898,7 +1937,6 @@ function formatRelativeTime(ts) {
 function recordRecentAction(entry) {
   const key = getServerActionKey(appState.activeServer);
   if (!key || !entry || !entry.id || !entry.type) return;
-  const current = Array.isArray(appState.recentActionsByServer[key]) ? appState.recentActionsByServer[key] : [];
   const nextEntry = {
     id: String(entry.id),
     type: String(entry.type),
@@ -1908,6 +1946,25 @@ function recordRecentAction(entry) {
     params: entry.params && typeof entry.params === 'object' ? entry.params : {},
     timestamp: Date.now()
   };
+
+  const pinnedList = Array.isArray(appState.pinnedActionsByServer[key]) ? appState.pinnedActionsByServer[key] : [];
+  const pinnedIdx = pinnedList.findIndex(item => item && item.id === nextEntry.id);
+  if (pinnedIdx >= 0) {
+    pinnedList[pinnedIdx] = {
+      ...nextEntry,
+      pinnedAt: pinnedList[pinnedIdx].pinnedAt || nextEntry.timestamp
+    };
+    appState.pinnedActionsByServer[key] = pinnedList;
+    savePinnedActions();
+    if (Array.isArray(appState.recentActionsByServer[key])) {
+      appState.recentActionsByServer[key] = appState.recentActionsByServer[key].filter(item => item && item.id !== nextEntry.id);
+      saveRecentActions();
+    }
+    renderRecentShortcuts();
+    return;
+  }
+
+  const current = Array.isArray(appState.recentActionsByServer[key]) ? appState.recentActionsByServer[key] : [];
   const filtered = current.filter(item => item && item.id !== nextEntry.id);
   filtered.unshift(nextEntry);
   appState.recentActionsByServer[key] = filtered.slice(0, MAX_RECENT_SHORTCUTS);
@@ -1915,17 +1972,115 @@ function recordRecentAction(entry) {
   renderRecentShortcuts();
 }
 
+function togglePinShortcut(shortcutId) {
+  const key = getServerActionKey(appState.activeServer);
+  if (!key || !shortcutId) return;
+  const pinnedList = Array.isArray(appState.pinnedActionsByServer[key]) ? [...appState.pinnedActionsByServer[key]] : [];
+  const recentList = Array.isArray(appState.recentActionsByServer[key]) ? [...appState.recentActionsByServer[key]] : [];
+
+  const pinnedIdx = pinnedList.findIndex(item => item && item.id === shortcutId);
+  if (pinnedIdx >= 0) {
+    const [removed] = pinnedList.splice(pinnedIdx, 1);
+    appState.pinnedActionsByServer[key] = pinnedList;
+    savePinnedActions();
+    if (removed) {
+      const clean = { ...removed };
+      delete clean.pinnedAt;
+      const nextRecent = [clean, ...recentList.filter(item => item && item.id !== shortcutId)].slice(0, MAX_RECENT_SHORTCUTS);
+      appState.recentActionsByServer[key] = nextRecent;
+      saveRecentActions();
+    }
+    renderRecentShortcuts();
+    showToast('Shortcut unpinned');
+    return;
+  }
+
+  const recentIdx = recentList.findIndex(item => item && item.id === shortcutId);
+  if (recentIdx >= 0) {
+    const [picked] = recentList.splice(recentIdx, 1);
+    appState.recentActionsByServer[key] = recentList;
+    saveRecentActions();
+    pinnedList.push({ ...picked, pinnedAt: Date.now() });
+    appState.pinnedActionsByServer[key] = pinnedList;
+    savePinnedActions();
+    renderRecentShortcuts();
+    showToast('Pinned shortcut to Dashboard', 'success');
+  }
+}
+
+function openCreateShortcutModal() {
+  if (!appState.isConnected) {
+    showToast('Connect to a server first', 'warning');
+    return;
+  }
+  openModal('Create Dashboard Shortcut', `
+    <form onsubmit="saveCustomDashboardShortcut(event)">
+      <div class="form-group">
+        <label>Shortcut Title</label>
+        <input type="text" id="customShortcutTitle" class="form-input" placeholder="e.g. Restart Nginx &amp; Check" required>
+      </div>
+      <div class="form-group">
+        <label>Shell Command</label>
+        <input type="text" id="customShortcutCmd" class="form-input font-mono" placeholder="e.g. pm2 status || ./deploy.sh" required>
+      </div>
+      <div class="pref-row" style="margin-bottom:14px;">
+        <span>Pin to Dashboard (always stay)</span>
+        <label class="toggle-switch">
+          <input type="checkbox" id="customShortcutPin" checked>
+          <span class="slider"></span>
+        </label>
+      </div>
+      <button type="submit" class="btn btn-primary btn-block">Save Shortcut</button>
+    </form>
+  `);
+}
+
+function saveCustomDashboardShortcut(e) {
+  e.preventDefault();
+  const key = getServerActionKey(appState.activeServer);
+  const title = (document.getElementById('customShortcutTitle')?.value || '').trim();
+  const cmd = (document.getElementById('customShortcutCmd')?.value || '').trim();
+  const pin = !!document.getElementById('customShortcutPin')?.checked;
+  if (!key || !title || !cmd) return;
+
+  const entry = {
+    id: `custom:${hashStableKey(cmd)}:${Date.now().toString(36)}`,
+    type: 'terminal_cmd',
+    title,
+    subtitle: cmd,
+    category: 'terminal',
+    params: { cmd },
+    timestamp: Date.now()
+  };
+
+  if (pin) {
+    const pinnedList = Array.isArray(appState.pinnedActionsByServer[key]) ? [...appState.pinnedActionsByServer[key]] : [];
+    pinnedList.push({ ...entry, pinnedAt: Date.now() });
+    appState.pinnedActionsByServer[key] = pinnedList;
+    savePinnedActions();
+  } else {
+    recordRecentAction(entry);
+  }
+  closeModal();
+  renderRecentShortcuts();
+  showToast(pin ? `Created & pinned "${title}"` : `Added shortcut "${title}"`, 'success');
+}
+
 function clearRecentShortcuts() {
   const key = getServerActionKey(appState.activeServer);
   if (!key) return;
+  const pinnedCount = getActivePinnedActions().length;
   delete appState.recentActionsByServer[key];
   saveRecentActions();
   renderRecentShortcuts();
-  showToast('Recent shortcuts cleared');
+  showToast(pinnedCount > 0 ? 'Cleared recent shortcuts (pinned kept)' : 'Recent shortcuts cleared');
 }
 
 function getShortcutVisual(item) {
   const cat = item && item.category;
+  if (item && item.type === 'pm2_deploy') {
+    return { cls: 'act-emerald', icon: UI_ICONS.zap };
+  }
   if (cat === 'pm2') {
     const act = item.params && item.params.action;
     const icon = act === 'start' ? UI_ICONS.play : (act === 'stop' ? UI_ICONS.stop : UI_ICONS.restart);
@@ -1947,18 +2102,25 @@ function getShortcutVisual(item) {
 }
 
 function createShortcutCardEl() {
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'shortcut-card';
-  btn.innerHTML = `
+  const card = document.createElement('div');
+  card.className = 'shortcut-card';
+  card.setAttribute('role', 'button');
+  card.tabIndex = 0;
+  card.innerHTML = `
     <span class="act-icon-wrap"></span>
     <div class="shortcut-meta">
-      <div class="shortcut-title"></div>
+      <div class="shortcut-title-row">
+        <div class="shortcut-title"></div>
+        <span class="shortcut-pin-tag" style="display:none;">Pinned</span>
+      </div>
       <div class="shortcut-sub"></div>
     </div>
-    <span class="shortcut-run-badge"></span>
+    <div class="shortcut-actions">
+      <button type="button" class="shortcut-pin-btn" title="Pin shortcut" aria-label="Pin shortcut">${UI_ICONS.pin}</button>
+      <span class="shortcut-run-badge"></span>
+    </div>
   `;
-  return btn;
+  return card;
 }
 
 function updateShortcutCardEl(card, item) {
@@ -1974,9 +2136,27 @@ function updateShortcutCardEl(card, item) {
     }
   }
 
+  const isPinned = !!item.isPinned;
+  card.classList.toggle('is-pinned', isPinned);
   setElTextIfChanged(card.querySelector('.shortcut-title'), item.title);
+  const pinTag = card.querySelector('.shortcut-pin-tag');
+  if (pinTag) {
+    pinTag.style.display = isPinned ? 'inline-flex' : 'none';
+  }
   const rel = formatRelativeTime(item.timestamp);
   setElTextIfChanged(card.querySelector('.shortcut-sub'), item.subtitle ? `${item.subtitle} • ${rel}` : rel);
+
+  const pinBtn = card.querySelector('.shortcut-pin-btn');
+  if (pinBtn) {
+    pinBtn.classList.toggle('is-pinned', isPinned);
+    pinBtn.title = isPinned ? 'Unpin shortcut' : 'Pin shortcut so it always stays';
+    pinBtn.setAttribute('aria-label', isPinned ? 'Unpin shortcut' : 'Pin shortcut');
+    pinBtn.setAttribute('aria-pressed', isPinned ? 'true' : 'false');
+    pinBtn.onclick = (e) => {
+      e.stopPropagation();
+      togglePinShortcut(item.id);
+    };
+  }
 
   const isRunning = _runningShortcuts.has(item.id);
   card.classList.toggle('is-running', isRunning);
@@ -1987,30 +2167,45 @@ function updateShortcutCardEl(card, item) {
     badgeEl.innerHTML = isRunning ? `${UI_ICONS.restart} Running` : `${UI_ICONS.play} Run`;
   }
   card.onclick = () => runRecentShortcut(item);
+  card.onkeydown = (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      runRecentShortcut(item);
+    }
+  };
 }
 
 function renderRecentShortcuts() {
   const container = document.getElementById('recentShortcutsContainer');
   const countPill = document.getElementById('recentShortcutsCount');
   const clearBtn = document.getElementById('btnClearShortcuts');
+  const addBtn = document.getElementById('btnAddShortcut');
   if (!container) return;
 
-  const items = appState.isConnected ? getActiveRecentActions() : [];
+  const pinnedItems = appState.isConnected ? getActivePinnedActions() : [];
+  const recentItems = appState.isConnected ? getActiveRecentActions() : [];
+  const items = appState.isConnected ? getActiveDashboardShortcuts() : [];
   if (countPill) {
     countPill.style.display = items.length > 0 ? 'inline-flex' : 'none';
-    setElTextIfChanged(countPill, `${items.length}/5`);
+    const label = pinnedItems.length > 0
+      ? (recentItems.length > 0 ? `${pinnedItems.length} pinned • ${recentItems.length}/5` : `${pinnedItems.length} pinned`)
+      : `${recentItems.length}/5`;
+    setElTextIfChanged(countPill, label);
   }
   if (clearBtn) {
-    clearBtn.style.display = items.length > 0 ? 'inline-block' : 'none';
+    clearBtn.style.display = recentItems.length > 0 ? 'inline-block' : 'none';
+  }
+  if (addBtn) {
+    addBtn.style.display = appState.isConnected ? 'inline-block' : 'none';
   }
 
   const emptyHtml = `
     <div class="shortcuts-empty-card">
-      <div class="shortcuts-empty-title">No recent shortcuts yet</div>
-      <div class="shortcuts-empty-sub">Your last 5 actions — like restarting a PM2 app, pulling a project, or running a deploy command — will appear here.</div>
+      <div class="shortcuts-empty-title">No shortcuts yet</div>
+      <div class="shortcuts-empty-sub">Your last 5 actions — like restarting or deploying a PM2 app, running a .sh script, or terminal commands — appear here. Tap the pin icon on any shortcut to keep it permanently.</div>
       <div class="shortcut-jump-pills">
         <button type="button" class="shortcut-jump-pill" onclick="switchTab('processes')">PM2 &amp; Docker</button>
-        <button type="button" class="shortcut-jump-pill" onclick="switchTab('more'); openMoreFeature('projects');">Projects &amp; Deploy</button>
+        <button type="button" class="shortcut-jump-pill" onclick="switchTab('files')">Files</button>
         <button type="button" class="shortcut-jump-pill" onclick="switchTab('terminal')">Terminal</button>
       </div>
     </div>
@@ -2038,12 +2233,19 @@ async function runRecentShortcut(item) {
       const target = match ? match.id : (p.procName || p.procId);
       const displayName = (match && match.name) || p.procName || String(target);
       await executePM2Control(target, p.action, displayName);
+    } else if (item.type === 'pm2_deploy') {
+      const match = appState.pm2.find(x => p.procName && x.name === p.procName)
+        || appState.pm2.find(x => p.procId !== undefined && Number(x.id) === Number(p.procId));
+      const target = match ? match.id : (p.procName || p.procId);
+      await deployPM2Process(target, { procName: p.procName, cwd: p.cwd });
     } else if (item.type === 'pm2_flush') {
       await flushPM2Logs();
     } else if (item.type === 'pm2_clean') {
       await cleanPM2Disk();
     } else if (item.type === 'project_git_pull') {
       await runProjectGitPull(p.projectName || 'Project', p.path, p.branch || 'main');
+    } else if (item.type === 'sh_exec') {
+      await executeShellFile(p.filePath, p.fileName, p.args || '');
     } else if (item.type === 'docker_control') {
       const match = appState.dockerContainers.find(x => p.containerName && x.name === p.containerName)
         || appState.dockerContainers.find(x => p.containerId && x.id === p.containerId);
@@ -2250,7 +2452,8 @@ const UI_ICONS = {
   eye: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>',
   key: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-2-2l2 2m-8 6a6 6 0 1 0 8.49 8.49L21.49 14l-2.83-2.83-2.83 2.83-1.41-1.41 1.41-1.42-2.12-2.12z"/></svg>',
   shield: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
-  plus: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>'
+  plus: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+  pin: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>'
 };
 
 function renderEmptyState(title, subtitle = '') {
@@ -2261,6 +2464,15 @@ function renderEmptyState(title, subtitle = '') {
       ${subtitle ? `<div style="max-width:280px; line-height:1.45;">${subtitle}</div>` : ''}
     </div>
   `;
+}
+
+function isShellScriptFile(fileName) {
+  return /\.sh$/i.test(String(fileName || '').trim());
+}
+
+function getFullFilePath(fileName) {
+  const base = appState.currentPath || '/';
+  return (base.endsWith('/') ? base : base + '/') + fileName;
 }
 
 function createFileRowEl() {
@@ -2275,6 +2487,7 @@ function createFileRowEl() {
       </div>
     </div>
     <div class="file-actions">
+      <button type="button" class="btn-run-sh" title="Execute script" style="display:none;">${UI_ICONS.play}<span>Run</span></button>
       <button type="button" class="icon-btn-sm btn-delete-file" title="Delete">${UI_ICONS.trash}</button>
     </div>
   `;
@@ -2282,15 +2495,28 @@ function createFileRowEl() {
 }
 
 function updateFileRowEl(row, f) {
+  const isSh = !f.isDir && isShellScriptFile(f.name);
   row.onclick = () => handleFileClick(f.name, f.isDir);
   const iconEl = row.querySelector('.file-icon');
-  const nextIconClass = `file-icon ${f.isDir ? 'icon-dir' : 'icon-file'}`;
+  const nextIconClass = `file-icon ${f.isDir ? 'icon-dir' : (isSh ? 'icon-sh' : 'icon-file')}`;
   if (iconEl && iconEl.className !== nextIconClass) {
     iconEl.className = nextIconClass;
-    iconEl.innerHTML = f.isDir ? UI_ICONS.folder : UI_ICONS.file;
+    iconEl.innerHTML = f.isDir ? UI_ICONS.folder : (isSh ? UI_ICONS.terminal : UI_ICONS.file);
   }
   setElTextIfChanged(row.querySelector('.file-name'), f.name);
   setElTextIfChanged(row.querySelector('.file-meta'), `${f.perm} • ${f.size} • ${f.mod}`);
+
+  const runBtn = row.querySelector('.btn-run-sh');
+  if (runBtn) {
+    runBtn.style.display = isSh ? 'inline-flex' : 'none';
+    runBtn.onclick = isSh
+      ? (e) => {
+          e.stopPropagation();
+          confirmExecuteShellFile(getFullFilePath(f.name), f.name);
+        }
+      : null;
+  }
+
   const delBtn = row.querySelector('.btn-delete-file');
   if (delBtn) {
     delBtn.onclick = (e) => {
@@ -2480,17 +2706,33 @@ function renderFileEditorFooterActions() {
     return;
   }
   const hasPM2 = ctx.pm2Id !== undefined && ctx.pm2Id !== null;
+  const isSh = isShellScriptFile(ctx.fileName);
   const disabledAttr = _fileEditorState.isSaving ? 'disabled' : '';
+  const runBtnHtml = isSh
+    ? `<button type="button" class="btn btn-secondary btn-run-sh-inline" onclick="runActiveShellFileFromEditor()" ${disabledAttr}>${UI_ICONS.play} ${_fileEditorState.isDirty ? 'Save &amp; Run' : 'Execute'}</button>`
+    : '';
   if (hasPM2) {
     footerActions.innerHTML = `
+      ${runBtnHtml}
       <button type="button" class="btn btn-secondary" onclick="saveRemoteFileContent(false)" ${disabledAttr}>${_fileEditorState.isSaving ? 'Saving...' : 'Save'}</button>
       <button type="button" class="btn btn-primary" onclick="saveRemoteFileContent(true)" ${disabledAttr}>Save &amp; Restart</button>
     `;
   } else {
     footerActions.innerHTML = `
+      ${runBtnHtml}
       <button type="button" class="btn btn-primary" onclick="saveRemoteFileContent(false)" ${disabledAttr}>${_fileEditorState.isSaving ? 'Saving...' : 'Save File'}</button>
     `;
   }
+}
+
+async function runActiveShellFileFromEditor() {
+  const ctx = _activeFileEditorCtx;
+  if (!ctx || !ctx.filePath) return;
+  if (_fileEditorState.isDirty && _fileEditorState.isEditable) {
+    const saved = await saveRemoteFileContent(false);
+    if (!saved) return;
+  }
+  confirmExecuteShellFile(ctx.filePath, ctx.fileName);
 }
 
 function getParentDirPath(filePath) {
@@ -2836,7 +3078,7 @@ async function saveRemoteFileContent(restartPM2 = false) {
       updateFileEditorDirtyUI();
     }
     showToast(`Failed to save ${ctx.fileName}: ${res.stderr || 'Permission denied'}`, 'error');
-    return;
+    return false;
   }
 
   if (_fileEditorState.isOpen && _fileEditorState.requestSeq === reqId) {
@@ -2858,6 +3100,110 @@ async function saveRemoteFileContent(restartPM2 = false) {
     await fetchLiveFiles();
     renderFiles();
   }
+  return true;
+}
+
+function confirmExecuteShellFile(filePath, fileName, defaultArgs = '') {
+  if (!appState.isConnected) {
+    showToast('Connect to a server first', 'warning');
+    return;
+  }
+  if (!filePath) return;
+  const displayName = fileName || filePath.split('/').pop() || 'script.sh';
+  const parentDir = getParentDirPath(filePath);
+  openModal(`Execute ${displayName}`, `
+    <form onsubmit="submitExecuteShellFile(event, ${escapeHtml(JSON.stringify(filePath))}, ${escapeHtml(JSON.stringify(displayName))})">
+      <div class="exec-modal-meta">
+        <div class="exec-modal-path font-mono">${escapeHtml(filePath)}</div>
+        <span class="badge badge-online">.sh</span>
+      </div>
+      <div class="mono-sub" style="margin-bottom:10px;">Working directory: <span class="font-mono">${escapeHtml(parentDir)}</span></div>
+      <div class="form-group">
+        <label>Arguments <span class="text-muted font-normal">(optional)</span></label>
+        <input type="text" id="shExecArgsInput" class="form-input font-mono" value="${escapeHtml(defaultArgs)}" placeholder="e.g. --env production">
+      </div>
+      <div class="confirm-dialog-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary">${UI_ICONS.play} Execute Script</button>
+      </div>
+    </form>
+  `);
+}
+
+function submitExecuteShellFile(e, filePath, fileName) {
+  e.preventDefault();
+  const args = (document.getElementById('shExecArgsInput')?.value || '').trim();
+  executeShellFile(filePath, fileName, args);
+}
+
+async function executeShellFile(filePath, fileName, argsStr = '') {
+  if (!appState.isConnected || !filePath) {
+    showToast('Connect to a server first', 'warning');
+    return;
+  }
+  const displayName = fileName || filePath.split('/').pop() || 'script.sh';
+  const parentDir = getParentDirPath(filePath);
+  const cleanArgs = String(argsStr || '').trim();
+
+  recordRecentAction({
+    id: `sh:${filePath}${cleanArgs ? `:${cleanArgs}` : ''}`,
+    type: 'sh_exec',
+    title: `Run ${displayName}`,
+    subtitle: cleanArgs ? `${parentDir} • ${cleanArgs}` : parentDir,
+    category: 'terminal',
+    params: { filePath, fileName: displayName, dirPath: parentDir, args: cleanArgs }
+  });
+
+  const qDir = shellSingleQuote(parentDir);
+  const qPath = shellSingleQuote(filePath);
+  const argSuffix = cleanArgs ? ` ${cleanArgs}` : '';
+  const cmd = [
+    `set +e`,
+    `cd ${qDir} || { echo "Cannot cd to ${parentDir}"; exit 1; }`,
+    buildRemotePathSetup('pm2'),
+    `F=${qPath}`,
+    `if [ ! -f "$F" ]; then echo "Script not found: $F"; exit 127; fi`,
+    `if [ -x "$F" ]; then`,
+    `  "$F"${argSuffix} 2>&1`,
+    `elif command -v bash >/dev/null 2>&1; then`,
+    `  bash "$F"${argSuffix} 2>&1`,
+    `else`,
+    `  sh "$F"${argSuffix} 2>&1`,
+    `fi`
+  ].join('\n');
+
+  const sessionId = ++_deployModalSessionId;
+  const startedAt = Date.now();
+  const rerunExpr = `executeShellFile(${escapeHtml(JSON.stringify(filePath))}, ${escapeHtml(JSON.stringify(displayName))}, ${escapeHtml(JSON.stringify(cleanArgs))})`;
+
+  renderDeployResultModal({
+    sessionId,
+    title: `Run • ${displayName}`,
+    pathLabel: cleanArgs ? `${filePath} ${cleanArgs}` : filePath,
+    subtitle: `Working dir: ${parentDir}`,
+    running: true,
+    success: true,
+    output: `Executing ${displayName}...`,
+    onRerunExpr: rerunExpr
+  });
+
+  const res = await runSSHCommand(cmd, { timeoutMs: 240000 });
+  const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+  const ok = !!res && res.exitCode === 0;
+  const out = stripAnsiCodes([res.stdout, res.stderr, res.error].filter(Boolean).join('\n')).trim()
+    || (ok ? `Completed with exit code 0 (${elapsedSec}s)` : `Exited with code ${res.exitCode ?? 1}`);
+
+  renderDeployResultModal({
+    sessionId,
+    title: `Run • ${displayName}`,
+    pathLabel: cleanArgs ? `${filePath} ${cleanArgs}` : filePath,
+    subtitle: ok ? `Completed (exit 0) in ${elapsedSec}s` : `Failed (exit ${res.exitCode ?? 1}) in ${elapsedSec}s`,
+    running: false,
+    success: ok,
+    output: out,
+    onRerunExpr: rerunExpr
+  });
+  showToast(ok ? `${displayName} finished (${elapsedSec}s)` : `${displayName} exited with code ${res.exitCode ?? 1}`, ok ? 'success' : 'error');
 }
 
 function createFileModal() {
@@ -3280,14 +3626,17 @@ function updatePM2CardEl(card, p) {
   setElTextIfChanged(card.querySelector('.pm2-restarts'), `${p.restarts}`);
 
   const topActionsEl = card.querySelector('.pm2-top-actions');
-  const ctrlSig = `${targetArg}:${isOnline ? '1' : '0'}`;
+  const deployKey = String(p.id ?? p.name ?? '');
+  const isDeploying = _deployingPM2.has(deployKey) || _deployingPM2.has(String(p.name || ''));
+  const ctrlSig = `${targetArg}:${isOnline ? '1' : '0'}:${isDeploying ? '1' : '0'}`;
   if (topActionsEl && topActionsEl.dataset.ctrlSig !== ctrlSig) {
     topActionsEl.dataset.ctrlSig = ctrlSig;
+    const deployBtn = `<button type="button" class="pm2-icon-btn is-deploy${isDeploying ? ' is-spinning' : ''}" onclick="deployPM2Process(${targetArg})" title="${isDeploying ? `Deploying ${escapeHtml(p.name)}...` : `Deploy ${escapeHtml(p.name)}`}" aria-label="Deploy ${escapeHtml(p.name)}" ${isDeploying ? 'disabled' : ''}>${UI_ICONS.zap}</button>`;
     const primaryIcons = isOnline
       ? `<button type="button" class="pm2-icon-btn" onclick="controlPM2(${targetArg}, 'restart')" title="Restart ${escapeHtml(p.name)}" aria-label="Restart">${UI_ICONS.restart}</button>
          <button type="button" class="pm2-icon-btn is-danger" onclick="controlPM2(${targetArg}, 'stop')" title="Stop ${escapeHtml(p.name)}" aria-label="Stop">${UI_ICONS.stop}</button>`
       : `<button type="button" class="pm2-icon-btn is-primary" onclick="controlPM2(${targetArg}, 'start')" title="Start ${escapeHtml(p.name)}" aria-label="Start">${UI_ICONS.play}</button>`;
-    topActionsEl.innerHTML = primaryIcons +
+    topActionsEl.innerHTML = deployBtn + primaryIcons +
       `<button type="button" class="pm2-icon-btn" onclick="viewPM2Logs(${targetArg})" title="Logs ${escapeHtml(p.name)}" aria-label="Logs">${UI_ICONS.logs}</button>
        <button type="button" class="pm2-icon-btn pm2-icon-more" onclick="openPM2MoreModal(${targetArg})" title="More options" aria-label="More options">${UI_ICONS.more}</button>`;
   }
@@ -3464,6 +3813,258 @@ async function controlPM2(id, action) {
   const proc = getPM2Proc(id);
   const displayName = proc && proc.name ? proc.name : String(id);
   await executePM2Control(id, action, displayName);
+}
+
+function findMatchingGitTokenForDeploy(preferredHost = '') {
+  const tokens = Array.isArray(appState.gitTokens) ? appState.gitTokens : [];
+  if (tokens.length === 0) return null;
+  const host = String(preferredHost || '').trim().toLowerCase();
+  if (host) {
+    const exact = tokens.find(t => String(t.host || '').trim().toLowerCase() === host);
+    if (exact) return exact;
+  }
+  return tokens.find(t => t.provider === 'github' && t.token) || tokens.find(t => !!t.token) || null;
+}
+
+function redactSecretsFromText(text, secrets = []) {
+  let out = String(text || '');
+  secrets.forEach(s => {
+    const tok = String(s || '').trim();
+    if (tok && tok.length >= 4) {
+      out = out.split(tok).join('***');
+    }
+  });
+  return out.replace(/https:\/\/[^/@:\s]+:[^/@\s]+@/g, 'https://***@');
+}
+
+let _deployModalSessionId = 0;
+
+function renderDeployResultModal({ sessionId, title, pathLabel, subtitle, running, success, output, onRerunExpr, onLogsExpr }) {
+  const modalOverlay = document.getElementById('modalOverlay');
+  if (sessionId && sessionId !== _deployModalSessionId) return;
+  if (!running && modalOverlay && !modalOverlay.classList.contains('active')) {
+    // Still surface finished result modal cleanly so user sees completion
+  }
+  const statusPill = running
+    ? `<span class="badge badge-warning">Running</span>`
+    : `<span class="badge ${success ? 'badge-online' : 'badge-stopped'}">${success ? 'Succeeded' : 'Failed'}</span>`;
+  const cleanOut = String(output || '').trim() || (running ? 'Running steps on server...' : 'No output');
+  const escapedOutJson = escapeHtml(JSON.stringify(cleanOut));
+  openModal(title, `
+    <div class="exec-modal-meta">
+      <div class="exec-modal-path font-mono">${escapeHtml(pathLabel)}</div>
+      ${statusPill}
+    </div>
+    ${subtitle ? `<div class="mono-sub" style="margin-bottom:8px;">${escapeHtml(subtitle)}</div>` : ''}
+    ${running ? `
+      <div class="exec-running-banner">
+        <span class="spinner"></span>
+        <span>Executing on server — please wait...</span>
+      </div>
+    ` : ''}
+    <pre class="form-input font-mono exec-output-pre">${escapeHtml(cleanOut)}</pre>
+    <div class="pm2-sheet-grid" style="margin-top:10px;">
+      <button type="button" class="pm2-sheet-btn" onclick="copyTextToClipboard(${escapedOutJson}, ok => showToast(ok ? 'Copied output' : 'Copy failed', ok ? 'success' : 'error'))">${UI_ICONS.copy} Copy Output</button>
+      ${onLogsExpr ? `<button type="button" class="pm2-sheet-btn" onclick="closeModal(); ${onLogsExpr}">${UI_ICONS.logs} View Logs</button>` : (onRerunExpr ? `<button type="button" class="pm2-sheet-btn" onclick="${onRerunExpr}" ${running ? 'disabled' : ''}>${UI_ICONS.restart} Re-run</button>` : '')}
+      ${onLogsExpr && onRerunExpr ? `<button type="button" class="pm2-sheet-btn" onclick="${onRerunExpr}" ${running ? 'disabled' : ''}>${UI_ICONS.restart} Deploy Again</button>` : ''}
+      <button type="button" class="pm2-sheet-btn ${(!onLogsExpr && !onRerunExpr) || (onLogsExpr && onRerunExpr) ? '' : 'full-span'}" onclick="closeModal()">Close</button>
+    </div>
+  `);
+}
+
+async function deployPM2Process(procId, options = {}) {
+  if (!appState.isConnected) {
+    showToast('Connect to a server first', 'warning');
+    return;
+  }
+  const proc = getPM2Proc(procId) || (options.procName ? appState.pm2.find(x => x.name === options.procName) : null);
+  const procName = (proc && proc.name) || options.procName || String(procId);
+  const resolvedTarget = proc ? String(proc.id) : (options.procName || String(procId));
+  const deployKey = String(proc ? proc.id : procId);
+  const projDir = (proc && (proc.cwd || (proc.execPath ? getParentDirPath(proc.execPath) : ''))) || options.cwd || '';
+
+  if (!projDir) {
+    showToast(`No project directory reported for ${procName}`, 'warning');
+    return;
+  }
+  if (_deployingPM2.has(deployKey) || _deployingPM2.has(procName)) {
+    showToast(`Deployment for ${procName} is already running`, 'info');
+    return;
+  }
+
+  recordRecentAction({
+    id: `pm2:deploy:${procName}`,
+    type: 'pm2_deploy',
+    title: `Deploy ${procName}`,
+    subtitle: `PM2 • ${projDir}`,
+    category: 'deploy',
+    params: { procId: proc ? proc.id : procId, procName, cwd: projDir }
+  });
+
+  const tokenObj = findMatchingGitTokenForDeploy();
+  const gitToken = tokenObj ? String(tokenObj.token || '').trim() : '';
+  const gitUser = tokenObj ? String(tokenObj.username || 'x-access-token').trim() : 'x-access-token';
+  const gitHost = tokenObj ? String(tokenObj.host || '').trim().toLowerCase() : '';
+
+  const qDir = shellSingleQuote(projDir);
+  const qTok = shellSingleQuote(gitToken);
+  const qGitUser = shellSingleQuote(gitUser || 'x-access-token');
+  const qGitHost = shellSingleQuote(gitHost);
+
+  const buildCmd = [
+    `set +e`,
+    `cd ${qDir} || { echo "ERROR: Cannot cd to ${projDir}"; exit 1; }`,
+    buildRemotePathSetup('pm2'),
+    `export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=echo npm_config_progress=false`,
+    `GH_TOK=${qTok}`,
+    `GIT_USR=${qGitUser}`,
+    `GIT_HST=${qGitHost}`,
+    `pkg_fp() { cksum package.json package-lock.json yarn.lock pnpm-lock.yaml 2>/dev/null || true; }`,
+    `echo "== Deploy ${procName} =="`,
+    `echo "path: $(pwd)"`,
+    `PKG_BEFORE=$(pkg_fp)`,
+    `if git -c safe.directory='*' rev-parse --is-inside-work-tree >/dev/null 2>&1; then`,
+    `  echo "== git pull =="`,
+    `  BRANCH=$(git -c safe.directory='*' rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")`,
+    `  ORIGIN=$(git -c safe.directory='*' remote get-url origin 2>/dev/null || true)`,
+    `  echo "branch: $BRANCH"`,
+    `  PULL_ST=0`,
+    `  if [ -n "$GH_TOK" ] && case "$ORIGIN" in https://*|HTTPS://*) true;; *) false;; esac; then`,
+    `    NO_SCHEME=\${ORIGIN#https://}`,
+    `    NO_SCHEME=\${NO_SCHEME#HTTPS://}`,
+    `    case "$NO_SCHEME" in *@*) NO_SCHEME=\${NO_SCHEME#*@};; esac`,
+    `    AUTH_URL="https://$GIT_USR:$GH_TOK@$NO_SCHEME"`,
+    `    PULL_OUT=$(git -c safe.directory='*' pull --ff-only "$AUTH_URL" "$BRANCH" 2>&1)`,
+    `    PULL_ST=$?`,
+    `  elif [ -z "$ORIGIN" ]; then`,
+    `    PULL_OUT=$(git -c safe.directory='*' pull --ff-only 2>&1)`,
+    `    PULL_ST=$?`,
+    `  else`,
+    `    PULL_OUT=$(git -c safe.directory='*' pull --ff-only origin "$BRANCH" 2>&1 || git -c safe.directory='*' pull --ff-only 2>&1)`,
+    `    PULL_ST=$?`,
+    `    if [ $PULL_ST -ne 0 ] && [ -n "$GH_TOK" ] && [ -n "$GIT_HST" ] && echo "$ORIGIN" | grep -qi "$GIT_HST"; then`,
+    `      case "$ORIGIN" in`,
+    `        git@*:*)`,
+    `          NO_AT=\${ORIGIN#git@}`,
+    `          HOST_PART=\${NO_AT%%:*}`,
+    `          PATH_PART=\${NO_AT#*:}`,
+    `          AUTH_URL="https://$GIT_USR:$GH_TOK@$HOST_PART/$PATH_PART"`,
+    `          PULL_OUT=$(git -c safe.directory='*' pull --ff-only "$AUTH_URL" "$BRANCH" 2>&1)`,
+    `          PULL_ST=$?`,
+    `          ;;`,
+    `      esac`,
+    `    fi`,
+    `  fi`,
+    `  printf '%s\\n' "$PULL_OUT"`,
+    `  if [ $PULL_ST -ne 0 ]; then`,
+    `    echo "git pull failed (exit $PULL_ST)"`,
+    `    exit $PULL_ST`,
+    `  fi`,
+    `else`,
+    `  echo "== git pull == skipped (not a git repository)"`,
+    `fi`,
+    `PKG_AFTER=$(pkg_fp)`,
+    `if [ -f package.json ]; then`,
+    `  if [ "$PKG_BEFORE" != "$PKG_AFTER" ] || [ ! -d node_modules ]; then`,
+    `    if [ -f pnpm-lock.yaml ] && command -v pnpm >/dev/null 2>&1; then`,
+    `      echo "== pnpm install =="; pnpm install --frozen-lockfile 2>&1 || pnpm install 2>&1; ST=$?; [ $ST -eq 0 ] || exit $ST`,
+    `    elif [ -f yarn.lock ] && command -v yarn >/dev/null 2>&1; then`,
+    `      echo "== yarn install =="; yarn install 2>&1; ST=$?; [ $ST -eq 0 ] || exit $ST`,
+    `    else`,
+    `      echo "== npm install =="; npm install --no-audit --no-fund 2>&1; ST=$?; [ $ST -eq 0 ] || exit $ST`,
+    `    fi`,
+    `  else`,
+    `    echo "== dependencies == skipped (lockfile unchanged)"`,
+    `  fi`,
+    `  if grep -q '"build"' package.json 2>/dev/null; then`,
+    `    echo "== npm run build =="`,
+    `    if [ -f pnpm-lock.yaml ] && command -v pnpm >/dev/null 2>&1; then pnpm run build 2>&1; elif [ -f yarn.lock ] && command -v yarn >/dev/null 2>&1; then yarn build 2>&1; else npm run build 2>&1; fi`,
+    `    ST=$?; [ $ST -eq 0 ] || exit $ST`,
+    `  else`,
+    `    echo "== build == skipped (no build script)"`,
+    `  fi`,
+    `fi`
+  ].join('\n');
+
+  _deployingPM2.add(deployKey);
+  _deployingPM2.add(procName);
+  renderPM2();
+
+  const sessionId = ++_deployModalSessionId;
+  const startedAt = Date.now();
+  const rerunExpr = `deployPM2Process(${escapeHtml(JSON.stringify(proc ? Number(proc.id) : procId))}, ${escapeHtml(JSON.stringify({ procName, cwd: projDir }))})`;
+  const logsExpr = proc ? `viewPM2Logs(${Number(proc.id)})` : '';
+
+  renderDeployResultModal({
+    sessionId,
+    title: `Deploy • ${procName}`,
+    pathLabel: projDir,
+    subtitle: 'Git pull → install deps → build → pm2 restart',
+    running: true,
+    success: true,
+    output: 'Connecting and pulling latest changes...',
+    onRerunExpr: rerunExpr,
+    onLogsExpr: logsExpr
+  });
+
+  try {
+    const buildRes = await runSSHCommand(buildCmd, { timeoutMs: 240000 });
+    let combinedOut = stripAnsiCodes([buildRes.stdout, buildRes.stderr, buildRes.error].filter(Boolean).join('\n'));
+    combinedOut = redactSecretsFromText(combinedOut, [gitToken]);
+
+    if (buildRes.exitCode !== 0) {
+      const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+      renderDeployResultModal({
+        sessionId,
+        title: `Deploy • ${procName}`,
+        pathLabel: projDir,
+        subtitle: `Failed at build/pull step (${elapsedSec}s)`,
+        running: false,
+        success: false,
+        output: combinedOut || `Deploy failed with exit code ${buildRes.exitCode}`,
+        onRerunExpr: rerunExpr,
+        onLogsExpr: logsExpr
+      });
+      showToast(`Deploy failed for ${procName}`, 'error');
+      return;
+    }
+
+    const restartCmd = `pm2 restart ${shellSingleQuote(resolvedTarget)} --update-env </dev/null 2>&1`;
+    let pm2Res = await runPM2Command(restartCmd);
+    const isPm2Ok = (r) => {
+      const out = stripAnsiCodes((r && r.stdout) || '');
+      return !!r && r.exitCode === 0 && !out.includes('__PM2_NOT_FOUND__') && !/\[PM2\]\[ERROR\]/i.test(out);
+    };
+    if (!isPm2Ok(pm2Res) && procName && procName !== resolvedTarget) {
+      const alt = await runPM2Command(`pm2 restart ${shellSingleQuote(procName)} --update-env </dev/null 2>&1`);
+      if (isPm2Ok(alt)) pm2Res = alt;
+    }
+
+    const pm2Out = stripAnsiCodes((pm2Res && (pm2Res.stdout || pm2Res.stderr || pm2Res.error)) || '').trim();
+    const ok = isPm2Ok(pm2Res);
+    const fullLog = `${combinedOut}\n\n== pm2 restart ${procName} --update-env ==\n${pm2Out || (ok ? 'Restarted' : 'PM2 restart failed')}`.trim();
+
+    await fetchLivePM2();
+    renderPM2();
+
+    const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+    renderDeployResultModal({
+      sessionId,
+      title: `Deploy • ${procName}`,
+      pathLabel: projDir,
+      subtitle: ok ? `Deployed in ${elapsedSec}s` : `PM2 restart failed (${elapsedSec}s)`,
+      running: false,
+      success: ok,
+      output: fullLog,
+      onRerunExpr: rerunExpr,
+      onLogsExpr: logsExpr
+    });
+    showToast(ok ? `Deployed ${procName} (${elapsedSec}s)` : `Deploy failed restarting ${procName}`, ok ? 'success' : 'error');
+  } finally {
+    _deployingPM2.delete(deployKey);
+    _deployingPM2.delete(procName);
+    renderPM2();
+  }
 }
 
 async function savePM2ProcessList() {
@@ -3821,6 +4422,7 @@ function openPM2MoreModal(procId) {
         </div>` : ''}
     </div>
     <div class="pm2-sheet-grid">
+      <button type="button" class="pm2-sheet-btn full-span" onclick="closeModal(); deployPM2Process(${pid})">${UI_ICONS.zap} Deploy (Pull, Build &amp; Restart)</button>
       <button type="button" class="pm2-sheet-btn" onclick="closeModal(); openPM2EnvModal(${pid})">${UI_ICONS.env} Update Env</button>
       <button type="button" class="pm2-sheet-btn" onclick="closeModal(); openPM2Folder(${pid})">${UI_ICONS.folder} Browse Folder</button>
       <button type="button" class="pm2-sheet-btn" onclick="closeModal(); controlPM2(${pid}, 'reload')">${UI_ICONS.restart} Reload (0-downtime)</button>

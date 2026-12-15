@@ -1528,6 +1528,14 @@ public class MainActivity extends AppCompatActivity {
             });
         }
 
+        @JavascriptInterface
+        public void execCommandWithTimeoutAsync(String requestId, String command, int timeoutMs) {
+            executor.submit(() -> {
+                String json = execCommandWithTimeout(command, timeoutMs);
+                dispatchAsyncResult(requestId, json);
+            });
+        }
+
         private void dispatchAsyncResult(String requestId, String jsonPayload) {
             if (webView == null) {
                 return;
@@ -1617,6 +1625,12 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public String execCommand(String command) {
+            return execCommandWithTimeout(command, COMMAND_TIMEOUT_MS);
+        }
+
+        @JavascriptInterface
+        public String execCommandWithTimeout(String command, int timeoutMs) {
+            int effectiveTimeoutMs = Math.max(1000, Math.min(600000, timeoutMs > 0 ? timeoutMs : COMMAND_TIMEOUT_MS));
             JSONObject res = new JSONObject();
             ChannelExec channel = null;
             try {
@@ -1661,9 +1675,10 @@ public class MainActivity extends AppCompatActivity {
                         drainAvailable(stderrStream, stderrBuffer, tmp);
                         break;
                     }
-                    if (System.currentTimeMillis() - startTime > COMMAND_TIMEOUT_MS) {
+                    if (System.currentTimeMillis() - startTime > effectiveTimeoutMs) {
                         timedOut = true;
-                        stderrBuffer.write("\n[Command timed out after 15s]".getBytes(StandardCharsets.UTF_8));
+                        int timeoutSec = Math.max(1, Math.round(effectiveTimeoutMs / 1000f));
+                        stderrBuffer.write(("\n[Command timed out after " + timeoutSec + "s]").getBytes(StandardCharsets.UTF_8));
                         break;
                     }
                     if (readOut == 0 && readErr == 0) {

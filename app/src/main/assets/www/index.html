@@ -517,17 +517,20 @@
             </div>
           </div>
 
-          <!-- Recent Shortcuts (Last 5 Actions) -->
+          <!-- Dashboard Shortcuts (Pinned + Last 5 Recent Actions) -->
           <div class="dash-section" id="dashSecActions">
             <div class="dash-section-header">
               <div class="dash-section-title-group">
-                <span class="dash-section-label">Recent Shortcuts</span>
+                <span class="dash-section-label">Shortcuts</span>
                 <span class="shortcut-count-pill" id="recentShortcutsCount" style="display: none;">0</span>
               </div>
-              <button type="button" class="btn-clear-shortcuts" id="btnClearShortcuts" onclick="clearRecentShortcuts()" style="display: none;">Clear</button>
+              <div class="shortcut-header-actions">
+                <button type="button" class="btn-clear-shortcuts btn-add-shortcut" id="btnAddShortcut" onclick="openCreateShortcutModal()" title="Create a pinned command shortcut">+ Add</button>
+                <button type="button" class="btn-clear-shortcuts" id="btnClearShortcuts" onclick="clearRecentShortcuts()" style="display: none;">Clear</button>
+              </div>
             </div>
             <div class="recent-shortcuts-list" id="recentShortcutsContainer">
-              <!-- Populated dynamically from last 5 actions -->
+              <!-- Populated dynamically from pinned & recent actions -->
             </div>
           </div>
         </div>
@@ -1119,7 +1122,7 @@
             <div class="card glass-card">
               <span class="card-title">Local Data &amp; Vaults</span>
               <div class="pref-row">
-                <span>Recent Dashboard Shortcuts</span>
+                <span>Unpinned Recent Shortcuts</span>
                 <button type="button" class="btn btn-sm btn-secondary" onclick="clearRecentShortcuts()">Clear</button>
               </div>
               <div class="pref-row">
