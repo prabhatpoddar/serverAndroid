@@ -7,6 +7,8 @@
 -keep class com.spacetotech.serverctl.MainActivity$BackupBridge { *; }
 -keep class com.spacetotech.serverctl.MainActivity$AppLockBridge { *; }
 -keep class com.spacetotech.serverctl.MainActivity$ThemeBridge { *; }
+-keep class com.spacetotech.serverctl.MainActivity$AiChatBridge { *; }
+-keep class com.spacetotech.serverctl.AiChatHelper { *; }
 
 # JSch loads ciphers, KEX, MACs, signatures, and key formats via reflection
 -keep class com.jcraft.jsch.** { *; }

@@ -87,6 +87,7 @@ public class MainActivity extends AppCompatActivity {
     private BackupBridge backupBridge;
     private AppLockBridge appLockBridge;
     private ThemeBridge themeBridge;
+    private AiChatBridge aiChatBridge;
     private ValueCallback<Uri[]> filePathCallback;
     private ActivityResultLauncher<Intent> fileChooserLauncher;
     private ActivityResultLauncher<Intent> screenLockLauncher;
@@ -236,6 +237,9 @@ public class MainActivity extends AppCompatActivity {
         themeBridge = new ThemeBridge();
         webView.addJavascriptInterface(themeBridge, "AndroidTheme");
         applyNativeTheme(getSavedNativeTheme());
+
+        aiChatBridge = new AiChatBridge(this, webView, () -> isAppLocked);
+        webView.addJavascriptInterface(aiChatBridge, "AndroidAiChat");
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -646,6 +650,9 @@ public class MainActivity extends AppCompatActivity {
         stopLockoutCountdown();
         if (sshBridge != null) {
             sshBridge.shutdown();
+        }
+        if (aiChatBridge != null) {
+            aiChatBridge.shutdown();
         }
         super.onDestroy();
     }
@@ -1838,6 +1845,85 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
             return responses;
+        }
+    }
+
+    /**
+     * Isolated, strictly read-only AI Q&A bridge with no access to SSHBridge or command execution.
+     */
+    public static class AiChatBridge {
+        private final AiChatHelper helper;
+        private final WebView webView;
+        private final LockStateProvider lockStateProvider;
+        private final ExecutorService executor = Executors.newCachedThreadPool();
+
+        public AiChatBridge(Context context, WebView webView, LockStateProvider lockStateProvider) {
+            this.helper = new AiChatHelper(context);
+            this.webView = webView;
+            this.lockStateProvider = lockStateProvider;
+        }
+
+        private boolean isLocked() {
+            return lockStateProvider != null && lockStateProvider.isLocked();
+        }
+
+        private void dispatchAsyncResult(String requestId, String jsonPayload) {
+            if (webView == null) {
+                return;
+            }
+            String safeId = JSONObject.quote(requestId != null ? requestId : "");
+            String safePayload = JSONObject.quote(jsonPayload != null ? jsonPayload : "{}");
+            String js = "window.__onAiChatResult && window.__onAiChatResult(" + safeId + ", " + safePayload + ");";
+            webView.post(() -> webView.evaluateJavascript(js, null));
+        }
+
+        @JavascriptInterface
+        public String getConfigJson() {
+            if (isLocked()) {
+                return "{\"success\":false,\"error\":\"App is locked\"}";
+            }
+            return helper.getConfigJson();
+        }
+
+        @JavascriptInterface
+        public String saveConfigJson(String configJson) {
+            if (isLocked()) {
+                return "{\"success\":false,\"error\":\"App is locked\"}";
+            }
+            return helper.saveConfigFromJson(configJson);
+        }
+
+        @JavascriptInterface
+        public String clearApiKey(String provider) {
+            if (isLocked()) {
+                return "{\"success\":false,\"error\":\"App is locked\"}";
+            }
+            helper.clearApiKey(provider);
+            return helper.getConfigJson();
+        }
+
+        @JavascriptInterface
+        public void testKeyAsync(String requestId, String provider, String apiKey) {
+            executor.submit(() -> {
+                String json = isLocked()
+                        ? "{\"success\":false,\"error\":\"App is locked\"}"
+                        : helper.testApiKey(provider, apiKey);
+                dispatchAsyncResult(requestId, json);
+            });
+        }
+
+        @JavascriptInterface
+        public void askAsync(String requestId, String question, String historyJson, String serverContext) {
+            executor.submit(() -> {
+                String json = isLocked()
+                        ? "{\"success\":false,\"error\":\"App is locked\"}"
+                        : helper.askServerQuestion(question, historyJson, serverContext);
+                dispatchAsyncResult(requestId, json);
+            });
+        }
+
+        public void shutdown() {
+            executor.shutdownNow();
         }
     }
 }

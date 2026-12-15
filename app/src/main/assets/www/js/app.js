@@ -116,6 +116,7 @@ document.addEventListener('DOMContentLoaded', () => {
   checkPendingExternalBackup();
   initPullToRefresh();
   renderAppLockSettings();
+  loadAiChatConfig();
 });
 
 window.__onExternalBackupReady = function() {
@@ -5651,6 +5652,11 @@ window.__handleAndroidBack = function() {
     closeModal();
     return true;
   }
+  const aiChatScreen = document.getElementById('aiChatScreen');
+  if (aiChatScreen && aiChatScreen.style.display === 'flex') {
+    closeAiChatScreen();
+    return true;
+  }
   const fileScreen = document.getElementById('fileEditorScreen');
   if (fileScreen && fileScreen.style.display === 'flex') {
     closeFileEditor();
@@ -5792,6 +5798,9 @@ function updateMoreHubBadges() {
   setElTextIfChanged(document.getElementById('moreBadgeUsers'), usersBadge);
   const projBadge = appState.projectsLoaded ? `${(appState.projects || []).length}` : 'Git';
   setElTextIfChanged(document.getElementById('moreBadgeProjects'), projBadge);
+  if (typeof updateAiChatHubBadge === 'function') {
+    updateAiChatHubBadge();
+  }
 }
 
 function openMoreFeature(featureId) {
@@ -5842,7 +5851,10 @@ function renderActiveMoreFeature() {
   else if (f === 'projects') renderProjects();
   else if (f === 'git_tokens') renderGitTokens();
   else if (f === 'ai_keys') renderAiKeys();
-  else if (f === 'settings') renderAppLockSettings();
+  else if (f === 'settings') {
+    renderAppLockSettings();
+    renderAiChatSettings();
+  }
 }
 
 async function refreshActiveMoreFeature(options = {}) {
@@ -5867,6 +5879,7 @@ async function refreshActiveMoreFeature(options = {}) {
     updateConnectedUIState(appState.activeServer);
     renderSettingsThemeUI();
     renderAppLockSettings();
+    loadAiChatConfig();
     return;
   }
 
@@ -8234,4 +8247,994 @@ function escapeHtml(str) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+// ----------------------------------------------------------------------------
+// 7. READ-ONLY AI SERVER CHATBOT (Gemini / ChatGPT / Claude)
+// ----------------------------------------------------------------------------
+const AI_CHAT_PROVIDERS = {
+  gemini: {
+    id: 'gemini',
+    label: 'Gemini',
+    fullLabel: 'Gemini (Google)',
+    vaultProvider: 'gemini',
+    keyLabel: 'Gemini API Key',
+    keyPlaceholder: 'AIza...',
+    models: [
+      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Recommended)' },
+      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+      { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' }
+    ]
+  },
+  openai: {
+    id: 'openai',
+    label: 'ChatGPT',
+    fullLabel: 'ChatGPT (OpenAI)',
+    vaultProvider: 'openai',
+    keyLabel: 'ChatGPT (OpenAI) API Key',
+    keyPlaceholder: 'sk-...',
+    models: [
+      { id: 'gpt-4o-mini', label: 'GPT-4o mini (Recommended)' },
+      { id: 'gpt-4o', label: 'GPT-4o' },
+      { id: 'gpt-4.1-mini', label: 'GPT-4.1 mini' },
+      { id: 'gpt-4.1', label: 'GPT-4.1' },
+      { id: 'o4-mini', label: 'o4-mini' }
+    ]
+  },
+  claude: {
+    id: 'claude',
+    label: 'Claude',
+    fullLabel: 'Claude (Anthropic)',
+    vaultProvider: 'anthropic',
+    keyLabel: 'Claude (Anthropic) API Key',
+    keyPlaceholder: 'sk-ant-...',
+    models: [
+      { id: 'claude-sonnet-4-20250514', label: 'Claude Sonnet 4 (Recommended)' },
+      { id: 'claude-3-7-sonnet-latest', label: 'Claude 3.7 Sonnet' },
+      { id: 'claude-3-5-haiku-latest', label: 'Claude 3.5 Haiku' },
+      { id: 'claude-opus-4-20250514', label: 'Claude Opus 4' }
+    ]
+  }
+};
+
+const aiChatState = {
+  config: {
+    activeProvider: 'gemini',
+    activeModel: 'gemini-2.5-flash',
+    hasActiveKey: false,
+    providers: {
+      gemini: { id: 'gemini', label: 'Gemini (Google)', model: 'gemini-2.5-flash', defaultModel: 'gemini-2.5-flash', hasKey: false, maskedKey: '' },
+      openai: { id: 'openai', label: 'ChatGPT (OpenAI)', model: 'gpt-4o-mini', defaultModel: 'gpt-4o-mini', hasKey: false, maskedKey: '' },
+      claude: { id: 'claude', label: 'Claude (Anthropic)', model: 'claude-sonnet-4-20250514', defaultModel: 'claude-sonnet-4-20250514', hasKey: false, maskedKey: '' }
+    }
+  },
+  conversations: {},
+  isSending: false,
+  isRefreshingContext: false
+};
+
+const _pendingAiChatRequests = new Map();
+let _aiChatReqSeq = 0;
+
+window.__onAiChatResult = function(requestId, jsonPayload) {
+  const entry = _pendingAiChatRequests.get(requestId);
+  if (!entry) return;
+  _pendingAiChatRequests.delete(requestId);
+  clearTimeout(entry.timer);
+  try {
+    entry.resolve(JSON.parse(jsonPayload || '{}'));
+  } catch (_) {
+    entry.resolve({ success: false, error: 'Invalid response from AI service.' });
+  }
+};
+
+function callAiChatAsync(methodName, ...args) {
+  return new Promise(resolve => {
+    if (!window.AndroidAiChat || typeof window.AndroidAiChat[methodName] !== 'function') {
+      resolve({ success: false, error: 'AI Chatbot requires the Android app.' });
+      return;
+    }
+    const reqId = `aichat_${Date.now()}_${++_aiChatReqSeq}`;
+    const timer = setTimeout(() => {
+      if (_pendingAiChatRequests.has(reqId)) {
+        _pendingAiChatRequests.delete(reqId);
+        resolve({ success: false, error: 'AI request timed out. Please try again.' });
+      }
+    }, 60000);
+    _pendingAiChatRequests.set(reqId, { resolve, timer });
+    try {
+      window.AndroidAiChat[methodName](reqId, ...args);
+    } catch (e) {
+      _pendingAiChatRequests.delete(reqId);
+      clearTimeout(timer);
+      resolve({ success: false, error: e.message || 'Unable to reach AI bridge.' });
+    }
+  });
+}
+
+function getAiProviderMeta(providerId) {
+  return AI_CHAT_PROVIDERS[providerId] || AI_CHAT_PROVIDERS.gemini;
+}
+
+function loadAiChatConfig() {
+  if (window.AndroidAiChat && typeof window.AndroidAiChat.getConfigJson === 'function') {
+    try {
+      const parsed = JSON.parse(window.AndroidAiChat.getConfigJson() || '{}');
+      if (parsed && parsed.success && parsed.providers) {
+        aiChatState.config = parsed;
+      }
+    } catch (_) {}
+  }
+  renderAiChatSettings();
+  updateAiChatHubBadge();
+  updateAiChatHeaderInfo();
+}
+
+function updateAiChatHubBadge() {
+  const cfg = aiChatState.config || {};
+  const meta = getAiProviderMeta(cfg.activeProvider);
+  const badgeEl = document.getElementById('moreBadgeAiChat');
+  const subEl = document.getElementById('moreAiChatSubtitle');
+  if (badgeEl) {
+    setElTextIfChanged(badgeEl, meta.label);
+  }
+  if (subEl) {
+    const subText = cfg.hasActiveKey
+      ? `${meta.label} · ${cfg.activeModel} · Read-only Q&A`
+      : 'Configure your Gemini, ChatGPT, or Claude key in Settings';
+    setElTextIfChanged(subEl, subText);
+  }
+}
+
+function renderAiChatSettings() {
+  const cfg = aiChatState.config || {};
+  const activeId = AI_CHAT_PROVIDERS[cfg.activeProvider] ? cfg.activeProvider : 'gemini';
+  const meta = getAiProviderMeta(activeId);
+  const provCfg = (cfg.providers && cfg.providers[activeId]) || { model: meta.models[0].id, hasKey: false, maskedKey: '' };
+
+  const badge = document.getElementById('aiChatConfigBadge');
+  if (badge) {
+    badge.className = `badge ${provCfg.hasKey ? 'badge-online' : 'badge-muted'}`;
+    badge.textContent = provCfg.hasKey ? `${meta.label} Ready` : 'Key Required';
+  }
+
+  Object.keys(AI_CHAT_PROVIDERS).forEach(pid => {
+    const btn = document.getElementById(`aiProviderBtn-${pid}`);
+    const tag = document.getElementById(`aiProviderTag-${pid}`);
+    const pData = (cfg.providers && cfg.providers[pid]) || {};
+    const isActive = pid === activeId;
+    if (btn) {
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-checked', isActive ? 'true' : 'false');
+    }
+    if (tag) {
+      tag.textContent = pData.hasKey ? 'Key Saved' : 'No Key';
+    }
+  });
+
+  const modelSel = document.getElementById('cfgAiModelSelect');
+  const customWrap = document.getElementById('cfgAiCustomModelWrap');
+  const customInput = document.getElementById('cfgAiCustomModelInput');
+  if (modelSel) {
+    const savedModel = (provCfg.model || meta.models[0].id).trim();
+    const isPreset = meta.models.some(m => m.id === savedModel);
+    modelSel.innerHTML = meta.models.map(m => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`).join('')
+      + `<option value="__custom__">Custom model ID...</option>`;
+    if (isPreset) {
+      modelSel.value = savedModel;
+      if (customWrap) customWrap.style.display = 'none';
+      if (customInput) customInput.value = '';
+    } else {
+      modelSel.value = '__custom__';
+      if (customWrap) customWrap.style.display = 'block';
+      if (customInput) customInput.value = savedModel;
+    }
+  }
+
+  const keyLabel = document.getElementById('cfgAiApiKeyLabel');
+  const keyInput = document.getElementById('cfgAiApiKeyInput');
+  const keyStatus = document.getElementById('cfgAiKeySavedStatus');
+  const clearBtn = document.getElementById('btnClearAiChatKey');
+  const vaultHintRow = document.getElementById('cfgAiVaultHintRow');
+
+  if (keyLabel) keyLabel.textContent = meta.keyLabel;
+  if (keyInput) {
+    keyInput.placeholder = provCfg.hasKey
+      ? `Saved (${provCfg.maskedKey || '••••'}) — enter new key to replace`
+      : meta.keyPlaceholder;
+  }
+  if (keyStatus) {
+    keyStatus.textContent = provCfg.hasKey ? `Saved: ${provCfg.maskedKey}` : 'Not saved';
+  }
+  if (clearBtn) {
+    clearBtn.style.display = provCfg.hasKey ? 'inline-flex' : 'none';
+  }
+  if (vaultHintRow) {
+    const hasVaultMatch = !provCfg.hasKey && (appState.aiKeys || []).some(k => k.provider === meta.vaultProvider && k.apiKey);
+    vaultHintRow.style.display = hasVaultMatch ? 'block' : 'none';
+  }
+}
+
+function selectAiChatProvider(providerId) {
+  if (!AI_CHAT_PROVIDERS[providerId]) return;
+  const keyInput = document.getElementById('cfgAiApiKeyInput');
+  if (keyInput) keyInput.value = '';
+
+  if (window.AndroidAiChat && typeof window.AndroidAiChat.saveConfigJson === 'function') {
+    try {
+      const parsed = JSON.parse(window.AndroidAiChat.saveConfigJson(JSON.stringify({ provider: providerId })) || '{}');
+      if (parsed && parsed.success && parsed.providers) {
+        aiChatState.config = parsed;
+      }
+    } catch (_) {}
+  } else {
+    aiChatState.config.activeProvider = providerId;
+    const p = aiChatState.config.providers[providerId];
+    aiChatState.config.activeModel = p ? p.model : AI_CHAT_PROVIDERS[providerId].models[0].id;
+    aiChatState.config.hasActiveKey = !!(p && p.hasKey);
+  }
+
+  renderAiChatSettings();
+  updateAiChatHubBadge();
+  updateAiChatHeaderInfo();
+}
+
+function handleAiModelSelectChange() {
+  const modelSel = document.getElementById('cfgAiModelSelect');
+  const customWrap = document.getElementById('cfgAiCustomModelWrap');
+  const customInput = document.getElementById('cfgAiCustomModelInput');
+  if (!modelSel || !customWrap) return;
+  const isCustom = modelSel.value === '__custom__';
+  customWrap.style.display = isCustom ? 'block' : 'none';
+  if (isCustom && customInput && !customInput.value.trim()) {
+    const meta = getAiProviderMeta(aiChatState.config.activeProvider);
+    customInput.placeholder = `e.g. ${meta.models[0].id}`;
+    customInput.focus();
+  }
+}
+
+function getSelectedSettingsAiModel(providerId) {
+  const meta = getAiProviderMeta(providerId);
+  const modelSel = document.getElementById('cfgAiModelSelect');
+  const customInput = document.getElementById('cfgAiCustomModelInput');
+  if (!modelSel) return meta.models[0].id;
+  if (modelSel.value === '__custom__') {
+    return (customInput ? customInput.value : '').trim() || meta.models[0].id;
+  }
+  return modelSel.value || meta.models[0].id;
+}
+
+function fillAiKeyFromVault() {
+  const activeId = aiChatState.config.activeProvider || 'gemini';
+  const meta = getAiProviderMeta(activeId);
+  const match = (appState.aiKeys || []).find(k => k.provider === meta.vaultProvider && k.apiKey);
+  if (!match) {
+    showToast(`No ${meta.label} key found in AI Keys Vault`, 'warning');
+    return;
+  }
+  const keyInput = document.getElementById('cfgAiApiKeyInput');
+  if (keyInput) {
+    keyInput.value = match.apiKey;
+    showToast(`Loaded "${match.label}" — tap Save AI Settings to apply`, 'info');
+  }
+}
+
+function saveAiChatSettings() {
+  if (!window.AndroidAiChat || typeof window.AndroidAiChat.saveConfigJson !== 'function') {
+    showToast('AI Chatbot requires the Android app', 'warning');
+    return;
+  }
+  const provider = aiChatState.config.activeProvider || 'gemini';
+  const meta = getAiProviderMeta(provider);
+  const modelSel = document.getElementById('cfgAiModelSelect');
+  const customInput = document.getElementById('cfgAiCustomModelInput');
+  if (modelSel && modelSel.value === '__custom__' && !(customInput && customInput.value.trim())) {
+    showToast('Enter a custom model ID or select a preset model', 'warning');
+    return;
+  }
+
+  const model = getSelectedSettingsAiModel(provider);
+  const keyInput = document.getElementById('cfgAiApiKeyInput');
+  const apiKey = (keyInput ? keyInput.value : '').trim();
+  const provCfg = (aiChatState.config.providers && aiChatState.config.providers[provider]) || {};
+
+  if (!apiKey && !provCfg.hasKey) {
+    showToast(`Enter your ${meta.keyLabel} first`, 'warning');
+    if (keyInput) keyInput.focus();
+    return;
+  }
+
+  const payload = { provider, model };
+  if (apiKey) {
+    payload.apiKey = apiKey;
+  }
+
+  try {
+    const res = JSON.parse(window.AndroidAiChat.saveConfigJson(JSON.stringify(payload)) || '{}');
+    if (!res.success) {
+      showToast(res.error || 'Failed to save AI settings', 'error');
+      return;
+    }
+    aiChatState.config = res;
+    if (keyInput) keyInput.value = '';
+    renderAiChatSettings();
+    updateAiChatHubBadge();
+    updateAiChatHeaderInfo();
+    if (document.getElementById('aiChatScreen')?.style.display === 'flex') {
+      renderAiChatMessages();
+    }
+    showToast(`${meta.label} (${model}) settings saved`, 'success');
+  } catch (_) {
+    showToast('Failed to save AI settings', 'error');
+  }
+}
+
+async function testAiChatSettingsKey() {
+  const provider = aiChatState.config.activeProvider || 'gemini';
+  const meta = getAiProviderMeta(provider);
+  const keyInput = document.getElementById('cfgAiApiKeyInput');
+  const candidateKey = (keyInput ? keyInput.value : '').trim();
+  const btn = document.getElementById('btnTestAiChatKey');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Testing...';
+  }
+  const res = await callAiChatAsync('testKeyAsync', provider, candidateKey);
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = 'Test Key';
+  }
+  if (res && res.success) {
+    showToast(res.message || `${meta.label} API key is valid`, 'success');
+  } else {
+    showToast((res && res.error) || `${meta.label} key check failed`, 'error');
+  }
+}
+
+function clearAiChatSettingsKey() {
+  const provider = aiChatState.config.activeProvider || 'gemini';
+  const meta = getAiProviderMeta(provider);
+  showConfirmModal({
+    title: 'Remove AI API Key',
+    message: `Remove your saved ${meta.keyLabel} from this device?`,
+    confirmText: 'Remove Key',
+    danger: true,
+    onConfirm: () => {
+      if (!window.AndroidAiChat || typeof window.AndroidAiChat.clearApiKey !== 'function') return;
+      try {
+        const res = JSON.parse(window.AndroidAiChat.clearApiKey(provider) || '{}');
+        if (res && res.success) {
+          aiChatState.config = res;
+        }
+      } catch (_) {}
+      const keyInput = document.getElementById('cfgAiApiKeyInput');
+      if (keyInput) keyInput.value = '';
+      renderAiChatSettings();
+      updateAiChatHubBadge();
+      updateAiChatHeaderInfo();
+      showToast(`Removed ${meta.label} API key`, 'info');
+    }
+  });
+}
+
+function getActiveAiChatServerKey() {
+  if (!appState.isConnected || !appState.activeServer) return '__disconnected__';
+  const s = appState.activeServer;
+  return s.id || `${s.user || 'user'}@${s.host || 'host'}:${s.port || 22}`;
+}
+
+function getActiveAiConversation() {
+  const key = getActiveAiChatServerKey();
+  if (!Array.isArray(aiChatState.conversations[key])) {
+    aiChatState.conversations[key] = [];
+  }
+  return aiChatState.conversations[key];
+}
+
+function updateAiChatHeaderInfo() {
+  const cfg = aiChatState.config || {};
+  const meta = getAiProviderMeta(cfg.activeProvider);
+  const subEl = document.getElementById('aiChatSubtitle');
+  const ctxEl = document.getElementById('aiChatContextChip');
+
+  const srvName = (appState.isConnected && appState.activeServer)
+    ? (appState.activeServer.name || appState.activeServer.host)
+    : 'No server connected';
+  if (subEl) {
+    subEl.textContent = `${meta.label} · ${cfg.activeModel || meta.models[0].id}`;
+  }
+  if (ctxEl) {
+    if (appState.isConnected && appState.activeServer) {
+      const m = appState.serverMetrics || {};
+      const cpuStr = Number.isFinite(Number(m.cpu)) ? `${Number(m.cpu).toFixed(0)}% CPU` : '';
+      const ramStr = Number.isFinite(Number(m.ram)) ? `${Number(m.ram).toFixed(0)}% RAM` : '';
+      const parts = [srvName, cpuStr, ramStr].filter(Boolean);
+      ctxEl.textContent = `Context: ${parts.join(' · ')}`;
+    } else {
+      ctxEl.textContent = 'No server connected · General server Q&A';
+    }
+  }
+}
+
+function openAiChatScreen() {
+  const screen = document.getElementById('aiChatScreen');
+  if (!screen) return;
+  loadAiChatConfig();
+  updateAiChatHeaderInfo();
+  screen.classList.remove('closing');
+  screen.style.display = 'flex';
+  renderAiChatQuickChips();
+  renderAiChatMessages();
+
+  const isDashStale = !appState.lastDashboardFetch || (Date.now() - appState.lastDashboardFetch > 10000);
+  if (appState.isConnected && (isDashStale || !appState.processesLoaded || !appState.tunnelsLoaded || (appState.nginx && !appState.nginx.loaded))) {
+    refreshAiServerSnapshot({ silent: true });
+  }
+
+  setTimeout(() => {
+    const input = document.getElementById('aiChatInput');
+    if (input && aiChatState.config.hasActiveKey) {
+      input.focus();
+    }
+  }, 160);
+}
+
+function closeAiChatScreen() {
+  const screen = document.getElementById('aiChatScreen');
+  if (!screen || screen.style.display === 'none') return;
+  screen.classList.add('closing');
+  setTimeout(() => {
+    screen.style.display = 'none';
+    screen.classList.remove('closing');
+  }, 180);
+}
+
+function openAiSettingsFromChat() {
+  closeAiChatScreen();
+  switchTab('more');
+  openMoreFeature('settings');
+  setTimeout(() => {
+    const card = document.getElementById('aiChatbotSettingsCard');
+    if (card && typeof card.scrollIntoView === 'function') {
+      card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, 120);
+}
+
+async function refreshAiServerSnapshot(options = {}) {
+  if (!appState.isConnected) {
+    if (!options.silent) showToast('Connect to a server first to refresh live context', 'warning');
+    return;
+  }
+  if (aiChatState.isRefreshingContext) return;
+  aiChatState.isRefreshingContext = true;
+  const btn = document.getElementById('btnAiRefreshContext');
+  if (btn) btn.classList.add('is-spinning');
+  try {
+    const tasks = [loadRealServerData()];
+    if (!appState.processesLoaded || !options.silent) {
+      tasks.push(refreshProcessesTab({ silent: true }));
+    }
+    if (appState.nginx && (!appState.nginx.loaded || !options.silent)) {
+      tasks.push(fetchLiveNginx());
+    }
+    if (!appState.tunnelsLoaded || !options.silent) {
+      tasks.push(fetchLiveTunnelsAndPorts());
+    }
+    await Promise.allSettled(tasks);
+    updateAiChatHeaderInfo();
+    renderAiChatQuickChips();
+    if (!options.silent) {
+      showToast('Read-only server snapshot refreshed', 'success');
+    }
+  } finally {
+    aiChatState.isRefreshingContext = false;
+    if (btn) btn.classList.remove('is-spinning');
+  }
+}
+
+function scrubAiLogLine(line) {
+  return String(line || '')
+    .replace(/\b([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASS|AUTH|CREDENTIAL)[A-Z0-9_]*)\s*[:=]\s*\S+/gi, '$1=***')
+    .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, '$1***')
+    .slice(0, 180);
+}
+
+function collectAiProblemSignals() {
+  const signals = [];
+  if (!appState.isConnected || !appState.activeServer) return signals;
+  const m = appState.serverMetrics || {};
+  const cpu = Number(m.cpu || 0);
+  const ram = Number(m.ram || 0);
+  const disk = Number(m.disk || 0);
+  if (cpu >= 80) signals.push(`High CPU usage (${cpu.toFixed(1)}%, load ${m.loadAvg || '—'})`);
+  if (ram >= 80) signals.push(`High RAM usage (${ram.toFixed(1)}%, ${m.ramUsed || '0'}/${m.ramTotal || '0'})`);
+  if (disk >= 85) signals.push(`High Disk usage (${disk.toFixed(1)}%, ${m.diskUsed || '0'}/${m.diskTotal || '0'})`);
+
+  if (appState.pm2Status === 'error' && appState.pm2Error) {
+    signals.push(`PM2 error: ${appState.pm2Error}`);
+  }
+  if (Array.isArray(appState.pm2)) {
+    appState.pm2.forEach(p => {
+      if (p.status && p.status !== 'online') {
+        signals.push(`PM2 app "${p.name}" is ${p.status} (${p.restarts || 0} restarts)`);
+      } else if ((p.restarts || 0) >= 3) {
+        signals.push(`PM2 app "${p.name}" has ${p.restarts} restarts`);
+      }
+    });
+  }
+  if (Array.isArray(appState.dockerContainers)) {
+    appState.dockerContainers.forEach(c => {
+      if (c.state && c.state !== 'running') {
+        signals.push(`Docker container "${c.name}" is ${c.state} (${c.status || '—'})`);
+      }
+    });
+  }
+  if (appState.nginx && appState.nginx.loaded && appState.nginx.installed) {
+    if (!appState.nginx.active) {
+      signals.push('Nginx service is installed but NOT active');
+    }
+    if (appState.nginx.error) {
+      signals.push(`Nginx error: ${appState.nginx.error}`);
+    }
+  }
+  if (typeof logViewerState !== 'undefined' && Array.isArray(logViewerState.entries) && logViewerState.entries.length > 0) {
+    const errCount = logViewerState.entries.filter(e => e.level === 'error').length;
+    if (errCount > 0) {
+      signals.push(`Recently viewed log (${logViewerState.title || logViewerState.mode}) has ${errCount} error line(s)`);
+    }
+  }
+  return signals;
+}
+
+/**
+ * Builds a strictly read-only, secret-free server telemetry summary for AI Q&A.
+ * Never includes SSH passwords, private keys, tokens, AI keys, or PM2 envVars.
+ */
+function buildAiServerContext() {
+  if (!appState.isConnected || !appState.activeServer) {
+    return 'Connection Status: Disconnected (no active SSH server connected).';
+  }
+  const srv = appState.activeServer;
+  const m = appState.serverMetrics || {};
+  const lines = [];
+
+  const screenFocus = appState.currentTab === 'more' && appState.moreFeature
+    ? `more -> ${appState.moreFeature}`
+    : (appState.currentTab || 'dashboard');
+  lines.push(`Current App Focus: ${screenFocus}`);
+  if (typeof _fileEditorState !== 'undefined' && _fileEditorState.isOpen && _fileEditorState.filePath) {
+    lines.push(`Open File Path (content hidden): ${_fileEditorState.filePath}`);
+  }
+
+  const signals = collectAiProblemSignals();
+  if (signals.length > 0) {
+    lines.push('Detected Current Problem Signals / Warnings:');
+    signals.slice(0, 12).forEach(s => lines.push(`- ${s}`));
+  } else {
+    lines.push('Detected Current Problem Signals / Warnings: None detected in current metrics/process state.');
+  }
+
+  lines.push(`Server Label: ${srv.name || srv.host || 'Server'}`);
+  lines.push(`Host / Port / User: ${srv.host || 'unknown'}:${srv.port || 22} (user: ${srv.user || 'unknown'})`);
+  lines.push(`Hostname: ${m.hostname || '—'}`);
+  lines.push(`Operating System: ${m.os || '—'}`);
+  lines.push(`Uptime: ${m.uptime || '—'}`);
+  lines.push(`Load Average: ${m.loadAvg || '—'}`);
+  lines.push(`CPU: ${Number(m.cpu || 0).toFixed(1)}% across ${m.cpuCores || 1} core(s)`);
+  lines.push(`RAM: ${Number(m.ram || 0).toFixed(1)}% (${m.ramUsed || '0'} / ${m.ramTotal || '0'})`);
+  lines.push(`Disk (/): ${Number(m.disk || 0).toFixed(1)}% (${m.diskUsed || '0'} / ${m.diskTotal || '0'})`);
+
+  if (appState.processesLoaded) {
+    if (appState.pm2Status === 'not_found') {
+      lines.push('PM2: Not installed on this server.');
+    } else if (appState.pm2Status === 'error') {
+      lines.push(`PM2: Error loading processes (${appState.pm2Error || 'unknown error'}).`);
+    } else if (Array.isArray(appState.pm2) && appState.pm2.length > 0) {
+      lines.push(`PM2 Processes (${appState.pm2.length} total, log cache ${appState.pm2JunkSize || 'N/A'}):`);
+      appState.pm2.slice(0, 25).forEach(p => {
+        lines.push(`- [${p.id}] ${p.name}: status=${p.status}, cpu=${p.cpu}%, mem=${p.memory}MB, restarts=${p.restarts}, uptime=${p.uptime}, mode=${p.execMode}x${p.instances}, cwd=${p.cwd || '—'}`);
+      });
+    } else {
+      lines.push('PM2: No PM2 processes reported.');
+    }
+
+    if (Array.isArray(appState.dockerContainers) && appState.dockerContainers.length > 0) {
+      lines.push(`Docker Containers (${appState.dockerContainers.length}):`);
+      appState.dockerContainers.slice(0, 25).forEach(c => {
+        const ports = Array.isArray(c.ports) && c.ports.length ? c.ports.join(', ') : 'none';
+        lines.push(`- ${c.name} (${c.image}): state=${c.state}, status=${c.status}, ports=${ports}`);
+      });
+    }
+    if (Array.isArray(appState.dockerImages) && appState.dockerImages.length > 0) {
+      lines.push(`Docker Images (${appState.dockerImages.length}): ${appState.dockerImages.slice(0, 15).map(i => `${i.repo}:${i.tag} (${i.size})`).join(', ')}`);
+    }
+  } else {
+    lines.push('Processes & Docker: Not loaded yet in current session.');
+  }
+
+  if (appState.nginx && appState.nginx.loaded) {
+    if (!appState.nginx.installed) {
+      lines.push('Nginx: Not installed.');
+    } else {
+      const siteCount = (appState.nginx.sites || []).length;
+      lines.push(`Nginx: active=${appState.nginx.active}, version=${appState.nginx.version || 'unknown'}, sites=${siteCount}`);
+      (appState.nginx.sites || []).slice(0, 20).forEach(s => {
+        lines.push(`- ${s.name} (${s.enabled ? 'enabled' : 'disabled'}): domain=${s.serverName}, listen=${s.listen}, proxy=${s.proxyPass || '—'}, root=${s.rootDir || '—'}`);
+      });
+    }
+  }
+
+  if (appState.tunnelsLoaded && Array.isArray(appState.tunnelPorts) && appState.tunnelPorts.length > 0) {
+    lines.push(`Listening Ports (${appState.tunnelPorts.length}):`);
+    appState.tunnelPorts.slice(0, 30).forEach(p => {
+      lines.push(`- ${p.proto || 'tcp'} ${p.local || ''} (${p.process || 'unknown'})`);
+    });
+  }
+
+  if (appState.projectsLoaded && Array.isArray(appState.projects) && appState.projects.length > 0) {
+    lines.push(`Git Projects (${appState.projects.length}):`);
+    appState.projects.slice(0, 20).forEach(pr => {
+      lines.push(`- ${pr.name} at ${pr.path} (branch: ${pr.branch || '—'}${pr.dirty ? ', uncommitted changes' : ''})`);
+    });
+  }
+
+  if (appState.usersLoaded) {
+    if (appState.usersActiveSessions) {
+      lines.push(`Active SSH/Login Sessions: ${appState.usersActiveSessions}`);
+    }
+    if (Array.isArray(appState.users) && appState.users.length > 0) {
+      const regularUsers = appState.users.filter(u => !u.isSystem).map(u => `${u.name}${u.isSudo ? '(sudo)' : ''}`);
+      lines.push(`OS Users (${appState.users.length} total; interactive: ${regularUsers.slice(0, 15).join(', ') || 'none'})`);
+    }
+  }
+
+  if (typeof logViewerState !== 'undefined' && Array.isArray(logViewerState.entries) && logViewerState.entries.length > 0) {
+    const errWarn = logViewerState.entries.filter(e => e.level === 'error' || e.level === 'warn');
+    const sample = (errWarn.length > 0 ? errWarn.slice(-12) : logViewerState.entries.slice(-10))
+      .map(e => scrubAiLogLine(e.text || e.body || ''))
+      .filter(Boolean);
+    if (sample.length > 0) {
+      lines.push(`Recent Inspected Log (${logViewerState.title || logViewerState.mode}${logViewerState.sourcePathText ? ` · ${logViewerState.sourcePathText}` : ''}):`);
+      sample.forEach(l => lines.push(`  ${l}`));
+    }
+  }
+
+  return lines.join('\n');
+}
+
+function clearAiChatMessages() {
+  const key = getActiveAiChatServerKey();
+  aiChatState.conversations[key] = [];
+  renderAiChatMessages();
+}
+
+function autoResizeAiInput(el) {
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = Math.min(110, Math.max(40, el.scrollHeight)) + 'px';
+}
+
+function handleAiChatKeydown(event) {
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault();
+    handleAiChatSubmit(event);
+  }
+}
+
+function askAiQuickPrompt(promptText) {
+  const input = document.getElementById('aiChatInput');
+  if (input) {
+    input.value = promptText;
+    autoResizeAiInput(input);
+  }
+  handleAiChatSubmit(new Event('submit'));
+}
+
+function copyAiCodeBlock(btnEl) {
+  const pre = btnEl?.closest('.ai-code-block')?.querySelector('pre');
+  if (!pre) return;
+  copyTextToClipboard(pre.textContent || '', ok => {
+    showToast(ok ? 'Copied snippet' : 'Copy failed', ok ? 'success' : 'error');
+  });
+}
+
+function formatAiInlineMarkdown(escapedText) {
+  return escapedText
+    .replace(/`([^`\n]+)`/g, '<code class="ai-inline-code">$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+}
+
+function formatAiTextSegment(rawSegment) {
+  const lines = String(rawSegment || '').split('\n');
+  const htmlParts = [];
+  let inList = false;
+
+  const closeList = () => {
+    if (inList) {
+      htmlParts.push('</ul>');
+      inList = false;
+    }
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      closeList();
+      continue;
+    }
+    const bulletMatch = trimmed.match(/^[-*]\s+(.+)$/);
+    if (bulletMatch) {
+      if (!inList) {
+        htmlParts.push('<ul>');
+        inList = true;
+      }
+      htmlParts.push(`<li>${formatAiInlineMarkdown(escapeHtml(bulletMatch[1]))}</li>`);
+    } else {
+      closeList();
+      htmlParts.push(`<p>${formatAiInlineMarkdown(escapeHtml(trimmed))}</p>`);
+    }
+  }
+  closeList();
+  return htmlParts.join('');
+}
+
+function formatAiMarkdownSafe(rawText) {
+  const text = String(rawText || '').replace(/\r\n/g, '\n');
+  const fenceRegex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
+  let lastIndex = 0;
+  let html = '';
+  let match;
+
+  while ((match = fenceRegex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      html += formatAiTextSegment(text.slice(lastIndex, match.index));
+    }
+    const lang = escapeHtml(match[1] || 'text');
+    const code = escapeHtml((match[2] || '').replace(/\n$/, ''));
+    html += `
+      <div class="ai-code-block">
+        <div class="ai-code-block-header">
+          <span>${lang}</span>
+          <button type="button" class="ai-code-copy-btn" onclick="copyAiCodeBlock(this)">Copy</button>
+        </div>
+        <pre>${code}</pre>
+      </div>
+    `;
+    lastIndex = fenceRegex.lastIndex;
+  }
+
+  if (lastIndex < text.length) {
+    html += formatAiTextSegment(text.slice(lastIndex));
+  }
+  return html || `<p>${escapeHtml(text)}</p>`;
+}
+
+function renderAiChatQuickChips() {
+  const wrap = document.getElementById('aiChatQuickChips');
+  if (!wrap) return;
+
+  const chips = [];
+  if (appState.isConnected) {
+    const m = appState.serverMetrics || {};
+    const badPm2 = (appState.pm2 || []).find(p => p.status !== 'online' || (p.restarts || 0) >= 3);
+    const badDocker = (appState.dockerContainers || []).find(c => c.state !== 'running');
+    const hasLogErrors = typeof logViewerState !== 'undefined' && (logViewerState.entries || []).some(e => e.level === 'error');
+
+    if (badPm2) {
+      chips.push({
+        label: `Why is ${badPm2.name} ${badPm2.status !== 'online' ? badPm2.status : 'restarting'}?`,
+        prompt: `Understand why PM2 app "${badPm2.name}" currently has status=${badPm2.status} and ${badPm2.restarts || 0} restarts. Ask clarifying questions if needed.`
+      });
+    }
+    if (badDocker) {
+      chips.push({
+        label: `Check container ${badDocker.name}`,
+        prompt: `What could explain Docker container "${badDocker.name}" being in state "${badDocker.state}"?`
+      });
+    }
+    if (hasLogErrors) {
+      chips.push({
+        label: 'Explain recent log errors',
+        prompt: 'Analyze the errors in my recently inspected server log and ask any clarifying questions needed.'
+      });
+    }
+    if (Number(m.ram || 0) >= 75) {
+      chips.push({
+        label: `Why is RAM at ${Number(m.ram).toFixed(0)}%?`,
+        prompt: `RAM is currently at ${Number(m.ram).toFixed(1)}% (${m.ramUsed}/${m.ramTotal}). Based on running processes, what is using memory?`
+      });
+    }
+    chips.push({ label: 'Server health', prompt: 'Summarize this server health, CPU, RAM, disk, and any current warnings.' });
+    chips.push({ label: 'Running apps', prompt: 'Which processes or containers are running and using resources right now?' });
+    chips.push({ label: 'Ports & Nginx', prompt: 'What Nginx sites and listening ports are configured on this server?' });
+  } else {
+    chips.push({ label: 'How can you help?', prompt: 'What server questions can you answer once I connect to a server?' });
+    chips.push({ label: 'Diagnose 502 error', prompt: 'How do I diagnose a 502 Bad Gateway between Nginx and a Node.js PM2 app?' });
+  }
+
+  wrap.innerHTML = chips.slice(0, 5).map((c, idx) =>
+    `<button type="button" class="term-chip" data-chip-idx="${idx}">${escapeHtml(c.label)}</button>`
+  ).join('');
+  wrap._chipPrompts = chips.slice(0, 5).map(c => c.prompt);
+  wrap.querySelectorAll('button[data-chip-idx]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const i = Number(btn.getAttribute('data-chip-idx'));
+      const prompt = wrap._chipPrompts && wrap._chipPrompts[i];
+      if (prompt) askAiQuickPrompt(prompt);
+    });
+  });
+}
+
+function askAiFollowUpByIndex(msgIdx, qIdx) {
+  const conv = getActiveAiConversation();
+  const msg = conv[msgIdx];
+  if (!msg || !Array.isArray(msg.followUps) || !msg.followUps[qIdx]) return;
+  askAiQuickPrompt(msg.followUps[qIdx]);
+}
+
+function renderAiChatMessages() {
+  const container = document.getElementById('aiChatMessages');
+  if (!container) return;
+
+  const cfg = aiChatState.config || {};
+  const meta = getAiProviderMeta(cfg.activeProvider);
+  const messages = getActiveAiConversation();
+  const sendBtn = document.getElementById('btnSendAiChat');
+  if (sendBtn) sendBtn.disabled = !!aiChatState.isSending;
+
+  if (messages.length === 0 && !aiChatState.isSending) {
+    const setupBanner = !cfg.hasActiveKey
+      ? `
+        <div class="ai-setup-callout">
+          <div class="ai-setup-callout-text">No API key configured for <strong>${escapeHtml(meta.fullLabel)}</strong>. Add your own Gemini, ChatGPT, or Claude API key in Settings to start chatting.</div>
+          <button type="button" class="btn btn-sm btn-primary" onclick="openAiSettingsFromChat()">Configure API Key in Settings</button>
+        </div>
+      `
+      : '';
+
+    container.innerHTML = `
+      <div class="ai-chat-welcome">
+        <div class="ai-welcome-icon">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L14.5 9.5L22 12L14.5 14.5L12 22L9.5 14.5L2 12L9.5 9.5L12 2Z"/>
+          </svg>
+        </div>
+        <div class="ai-welcome-title">Ask About Your Server</div>
+        <div class="ai-welcome-sub">
+          Describe an issue or ask about CPU, RAM, disk, PM2 apps, Docker containers, Nginx sites, or recent logs. The assistant checks your current server state, asks clarifying cross-questions when needed, and is strictly <strong>read-only</strong>.
+        </div>
+        ${setupBanner}
+      </div>
+    `;
+    return;
+  }
+
+  let html = messages.map((msg, msgIdx) => {
+    if (msg.role === 'user') {
+      return `
+        <div class="ai-msg-row is-user">
+          <div class="ai-msg-meta">You</div>
+          <div class="ai-msg-bubble">${escapeHtml(msg.content).replace(/\n/g, '<br>')}</div>
+        </div>
+      `;
+    }
+    if (msg.isError) {
+      return `
+        <div class="ai-msg-row is-assistant is-error">
+          <div class="ai-msg-meta">${escapeHtml(msg.providerLabel || meta.label)}</div>
+          <div class="ai-msg-bubble">${escapeHtml(msg.content)}</div>
+        </div>
+      `;
+    }
+    const modelInfo = msg.model ? ` · ${msg.model}` : '';
+    const isLast = msgIdx === messages.length - 1 && !aiChatState.isSending;
+    const followUpsHtml = (isLast && Array.isArray(msg.followUps) && msg.followUps.length > 0)
+      ? `<div class="ai-followup-chips">${msg.followUps.map((fq, qIdx) =>
+          `<button type="button" class="ai-followup-btn" onclick="askAiFollowUpByIndex(${msgIdx}, ${qIdx})">${escapeHtml(fq)}</button>`
+        ).join('')}</div>`
+      : '';
+    return `
+      <div class="ai-msg-row is-assistant">
+        <div class="ai-msg-meta">${escapeHtml((msg.providerLabel || meta.label) + modelInfo)}</div>
+        <div class="ai-msg-bubble">${formatAiMarkdownSafe(msg.content)}</div>
+        ${followUpsHtml}
+      </div>
+    `;
+  }).join('');
+
+  if (aiChatState.isSending) {
+    html += `
+      <div class="ai-msg-row is-assistant">
+        <div class="ai-msg-meta">${escapeHtml(meta.label)}</div>
+        <div class="ai-msg-bubble">
+          <div class="ai-typing-dots" aria-label="Thinking"><span></span><span></span><span></span></div>
+        </div>
+      </div>
+    `;
+  }
+
+  container.innerHTML = html;
+  container.scrollTop = container.scrollHeight;
+}
+
+async function handleAiChatSubmit(event) {
+  if (event && typeof event.preventDefault === 'function') {
+    event.preventDefault();
+  }
+  if (aiChatState.isSending) return;
+
+  const input = document.getElementById('aiChatInput');
+  const question = (input ? input.value : '').trim();
+  if (!question) return;
+
+  loadAiChatConfig();
+  const cfg = aiChatState.config || {};
+  const meta = getAiProviderMeta(cfg.activeProvider);
+  if (!cfg.hasActiveKey) {
+    showToast(`Add your ${meta.keyLabel} in Settings first`, 'warning');
+    renderAiChatMessages();
+    return;
+  }
+
+  const conv = getActiveAiConversation();
+  const priorHistory = conv
+    .filter(m => !m.isError && (m.role === 'user' || m.role === 'assistant'))
+    .slice(-20)
+    .map(m => ({ role: m.role, content: m.content }));
+
+  conv.push({ role: 'user', content: question, ts: Date.now() });
+  if (conv.length > 40) {
+    conv.splice(0, conv.length - 40);
+  }
+
+  if (input) {
+    input.value = '';
+    autoResizeAiInput(input);
+  }
+
+  aiChatState.isSending = true;
+  renderAiChatMessages();
+
+  if (appState.isConnected && (!appState.lastDashboardFetch || Date.now() - appState.lastDashboardFetch > 8000)) {
+    try {
+      await loadRealServerData();
+      updateAiChatHeaderInfo();
+    } catch (_) {}
+  }
+
+  const serverContext = buildAiServerContext();
+  const res = await callAiChatAsync(
+    'askAsync',
+    question,
+    JSON.stringify(priorHistory),
+    serverContext
+  );
+
+  aiChatState.isSending = false;
+
+  if (res && res.success && res.reply) {
+    conv.push({
+      role: 'assistant',
+      content: res.reply,
+      followUps: Array.isArray(res.followUps) ? res.followUps : [],
+      providerLabel: res.providerLabel || meta.label,
+      model: res.model || cfg.activeModel,
+      ts: Date.now()
+    });
+  } else {
+    conv.push({
+      role: 'assistant',
+      isError: true,
+      content: (res && res.error) || 'Failed to get a response from the AI provider.',
+      providerLabel: meta.label,
+      ts: Date.now()
+    });
+  }
+
+  if (conv.length > 40) {
+    conv.splice(0, conv.length - 40);
+  }
+  renderAiChatQuickChips();
+  renderAiChatMessages();
 }
