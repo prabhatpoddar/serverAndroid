@@ -1281,12 +1281,19 @@ async function runSSHCommand(cmd, options = {}) {
   return { success: false, stdout: '', stderr: 'AndroidSSH bridge not available', exitCode: 1 };
 }
 
-async function runPM2Command(subCmd) {
+function stripAnsiCodes(str) {
+  return String(str || '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
+}
+
+async function runPM2Command(subCmd, options = {}) {
   const fullCmd = `${buildRemotePathSetup('pm2')}if ! command -v pm2 >/dev/null 2>&1; then echo "__PM2_NOT_FOUND__"; exit 127; fi; ${subCmd}`;
   const sudoEnabled = !!(appState.activeServer && appState.activeServer.useSudo && appState.activeServer.user !== 'root');
 
   if (!sudoEnabled) {
     return await runSSHCommand(fullCmd);
+  }
+  if (typeof options.forceSudo === 'boolean') {
+    return await runSSHCommand(fullCmd, { skipSudo: !options.forceSudo });
   }
   if (appState.pm2UseSudo === true) {
     return await runSSHCommand(fullCmd, { skipSudo: false });
@@ -1302,7 +1309,7 @@ async function runPM2Command(subCmd) {
   const userArr = extractJsonArray(userRes.stdout || '');
   const userEmptyJlist = userArr !== null && userArr.length === 0;
 
-  if (!userNotFound && !userEmptyJlist) {
+  if (!userNotFound && !userEmptyJlist && userRes.exitCode === 0) {
     appState.pm2UseSudo = false;
     return userRes;
   }
@@ -1311,13 +1318,16 @@ async function runPM2Command(subCmd) {
   const sudoOut = (sudoRes.stdout || '') + '\n' + (sudoRes.stderr || '');
   const sudoNotFound = sudoOut.includes('__PM2_NOT_FOUND__') || sudoRes.exitCode === 127;
   const sudoArr = extractJsonArray(sudoRes.stdout || '');
+  const sudoHasList = sudoArr !== null && sudoArr.length > 0;
 
-  if (!sudoNotFound && ((sudoArr && sudoArr.length > 0) || userNotFound)) {
+  if (!sudoNotFound && sudoRes.exitCode === 0 && (sudoArr === null || sudoHasList || userNotFound)) {
     appState.pm2UseSudo = true;
     return sudoRes;
   }
 
-  appState.pm2UseSudo = false;
+  if (!userNotFound && !userEmptyJlist) {
+    appState.pm2UseSudo = false;
+  }
   return userRes;
 }
 
@@ -2362,6 +2372,122 @@ function filterFileList() {
 
 let _activeFileEditorCtx = null;
 
+const FILE_EDITOR_PREFS_KEY = 'ops_file_editor_prefs_v1';
+const FILE_EDITOR_FONT_SIZES = [11, 12, 13, 14.5, 16];
+const _fileEditorState = {
+  isOpen: false,
+  requestSeq: 0,
+  wrapLines: true,
+  fontSizeIdx: 2,
+  originalContent: '',
+  isDirty: false,
+  isEditable: false,
+  isSaving: false,
+  _closeTimer: null
+};
+
+function loadFileEditorPrefs() {
+  try {
+    const raw = localStorage.getItem(FILE_EDITOR_PREFS_KEY);
+    if (!raw) return;
+    const p = JSON.parse(raw);
+    if (typeof p.wrapLines === 'boolean') _fileEditorState.wrapLines = p.wrapLines;
+    if (typeof p.fontSizeIdx === 'number' && p.fontSizeIdx >= 0 && p.fontSizeIdx < FILE_EDITOR_FONT_SIZES.length) {
+      _fileEditorState.fontSizeIdx = p.fontSizeIdx;
+    }
+  } catch (_) {}
+}
+
+function saveFileEditorPrefs() {
+  try {
+    localStorage.setItem(FILE_EDITOR_PREFS_KEY, JSON.stringify({
+      wrapLines: _fileEditorState.wrapLines,
+      fontSizeIdx: _fileEditorState.fontSizeIdx
+    }));
+  } catch (_) {}
+}
+
+function applyFileEditorDisplayPrefs() {
+  const textarea = document.getElementById('fileEditorContent');
+  const wrapBtn = document.getElementById('btnFileWrap');
+  if (textarea) {
+    textarea.classList.toggle('is-wrapped', _fileEditorState.wrapLines);
+    textarea.style.setProperty('--file-font-size', `${FILE_EDITOR_FONT_SIZES[_fileEditorState.fontSizeIdx]}px`);
+  }
+  if (wrapBtn) wrapBtn.classList.toggle('active', _fileEditorState.wrapLines);
+}
+
+function toggleFileEditorWrap() {
+  _fileEditorState.wrapLines = !_fileEditorState.wrapLines;
+  saveFileEditorPrefs();
+  applyFileEditorDisplayPrefs();
+}
+
+function stepFileEditorFontSize(delta) {
+  const next = Math.max(0, Math.min(FILE_EDITOR_FONT_SIZES.length - 1, _fileEditorState.fontSizeIdx + delta));
+  if (next === _fileEditorState.fontSizeIdx) return;
+  _fileEditorState.fontSizeIdx = next;
+  saveFileEditorPrefs();
+  applyFileEditorDisplayPrefs();
+}
+
+function updateFileEditorDirtyUI(savedLabel = '') {
+  const textarea = document.getElementById('fileEditorContent');
+  const dirtyBadge = document.getElementById('fileEditorDirtyBadge');
+  const statusEl = document.getElementById('fileEditorStatusText');
+
+  if (_fileEditorState.isEditable && textarea) {
+    _fileEditorState.isDirty = textarea.value !== _fileEditorState.originalContent;
+  } else {
+    _fileEditorState.isDirty = false;
+  }
+
+  if (dirtyBadge) {
+    dirtyBadge.style.display = _fileEditorState.isDirty ? 'inline-block' : 'none';
+  }
+
+  if (statusEl && _fileEditorState.isEditable) {
+    const val = textarea ? textarea.value : '';
+    const lines = val ? val.split('\n').length : 0;
+    const bytes = new Blob([val]).size;
+    const parts = [`${lines} line${lines === 1 ? '' : 's'}`, formatBytes(bytes)];
+    if (_fileEditorState.isSaving) {
+      parts.push('Saving...');
+    } else if (_fileEditorState.isDirty) {
+      parts.push('Unsaved changes');
+    } else if (savedLabel) {
+      parts.push(savedLabel);
+    }
+    statusEl.textContent = parts.join(' • ');
+  }
+}
+
+function handleFileEditorInput() {
+  updateFileEditorDirtyUI();
+}
+
+function renderFileEditorFooterActions() {
+  const footerActions = document.getElementById('fileEditorFooterActions');
+  if (!footerActions) return;
+  const ctx = _activeFileEditorCtx;
+  if (!_fileEditorState.isEditable || !ctx) {
+    footerActions.innerHTML = `<button type="button" class="btn btn-secondary" onclick="closeFileEditor(true)">Close</button>`;
+    return;
+  }
+  const hasPM2 = ctx.pm2Id !== undefined && ctx.pm2Id !== null;
+  const disabledAttr = _fileEditorState.isSaving ? 'disabled' : '';
+  if (hasPM2) {
+    footerActions.innerHTML = `
+      <button type="button" class="btn btn-secondary" onclick="saveRemoteFileContent(false)" ${disabledAttr}>${_fileEditorState.isSaving ? 'Saving...' : 'Save'}</button>
+      <button type="button" class="btn btn-primary" onclick="saveRemoteFileContent(true)" ${disabledAttr}>Save &amp; Restart</button>
+    `;
+  } else {
+    footerActions.innerHTML = `
+      <button type="button" class="btn btn-primary" onclick="saveRemoteFileContent(false)" ${disabledAttr}>${_fileEditorState.isSaving ? 'Saving...' : 'Save File'}</button>
+    `;
+  }
+}
+
 function getParentDirPath(filePath) {
   if (!filePath) return '/';
   if (!filePath.includes('/')) return '.';
@@ -2372,11 +2498,127 @@ function getParentDirPath(filePath) {
 async function openFolderInFiles(dirPath) {
   const target = (dirPath || '').trim() || '/';
   closeModal();
+  closeFileEditor(true);
   appState.currentPath = target;
   appState.filesLoaded = false;
   switchTab('files');
   await fetchLiveFiles();
   renderFiles();
+}
+
+function closeFileEditor(force = false) {
+  if (!force && _fileEditorState.isDirty && _fileEditorState.isEditable) {
+    const fileName = _activeFileEditorCtx ? _activeFileEditorCtx.fileName : 'this file';
+    showConfirmModal({
+      title: 'Discard Unsaved Changes?',
+      message: `You have unsaved edits in "${fileName}". Discard them and close the editor?`,
+      confirmText: 'Discard',
+      cancelText: 'Keep Editing',
+      danger: true,
+      onConfirm: () => closeFileEditor(true)
+    });
+    return;
+  }
+
+  _fileEditorState.isOpen = false;
+  _fileEditorState.isDirty = false;
+  _fileEditorState.isEditable = false;
+  _fileEditorState.isSaving = false;
+  _fileEditorState.requestSeq++;
+
+  const screen = document.getElementById('fileEditorScreen');
+  if (!screen || screen.style.display === 'none') return;
+
+  if (_fileEditorState._closeTimer) {
+    clearTimeout(_fileEditorState._closeTimer);
+    _fileEditorState._closeTimer = null;
+  }
+
+  if (force) {
+    screen.style.display = 'none';
+    screen.classList.remove('closing');
+    return;
+  }
+
+  screen.classList.add('closing');
+  _fileEditorState._closeTimer = setTimeout(() => {
+    screen.style.display = 'none';
+    screen.classList.remove('closing');
+    _fileEditorState._closeTimer = null;
+  }, 180);
+}
+
+function reloadActiveFileEditor() {
+  const ctx = _activeFileEditorCtx;
+  if (!ctx || !ctx.filePath) return;
+  const runReload = () => openRemoteFileEditor(ctx.filePath, ctx.options || {});
+  if (_fileEditorState.isDirty && _fileEditorState.isEditable) {
+    showConfirmModal({
+      title: 'Reload File?',
+      message: `Reload "${ctx.fileName}" from the server? Unsaved changes will be lost.`,
+      confirmText: 'Reload',
+      cancelText: 'Cancel',
+      danger: true,
+      onConfirm: runReload
+    });
+    return;
+  }
+  runReload();
+}
+
+function switchFileEditorToLogs() {
+  const ctx = _activeFileEditorCtx;
+  if (!ctx || !ctx.filePath) return;
+  const go = () => {
+    closeFileEditor(true);
+    viewFileAsLogs(ctx.filePath, ctx.fileName);
+  };
+  if (_fileEditorState.isDirty && _fileEditorState.isEditable) {
+    showConfirmModal({
+      title: 'Switch to Log Viewer?',
+      message: `You have unsaved changes in "${ctx.fileName}". Discard them and open in Log Viewer?`,
+      confirmText: 'Discard & View Logs',
+      cancelText: 'Cancel',
+      danger: true,
+      onConfirm: go
+    });
+    return;
+  }
+  go();
+}
+
+function openFolderFromFileEditor() {
+  const ctx = _activeFileEditorCtx;
+  if (!ctx || !ctx.parentDir) return;
+  const go = () => openFolderInFiles(ctx.parentDir);
+  if (_fileEditorState.isDirty && _fileEditorState.isEditable) {
+    showConfirmModal({
+      title: 'Leave Editor?',
+      message: `You have unsaved changes in "${ctx.fileName}". Discard them and browse folder?`,
+      confirmText: 'Discard & Browse',
+      cancelText: 'Cancel',
+      danger: true,
+      onConfirm: go
+    });
+    return;
+  }
+  go();
+}
+
+function copyActiveFileContent() {
+  if (!_fileEditorState.isEditable) {
+    const path = _activeFileEditorCtx ? _activeFileEditorCtx.filePath : '';
+    if (!path) return;
+    copyTextToClipboard(path, (ok) => {
+      showToast(ok ? 'Copied file path' : 'Failed to copy path', ok ? 'success' : 'error');
+    });
+    return;
+  }
+  const textarea = document.getElementById('fileEditorContent');
+  if (!textarea) return;
+  copyTextToClipboard(textarea.value, (ok) => {
+    showToast(ok ? 'Copied file contents' : 'Failed to copy contents', ok ? 'success' : 'error');
+  });
 }
 
 async function openFileEditor(fileName) {
@@ -2390,9 +2632,79 @@ async function openRemoteFileEditor(filePath, options = {}) {
     showToast('No file path specified', 'warning');
     return;
   }
+  const container = document.getElementById('toastContainer');
+  if (container) {
+    container.querySelectorAll('.toast-item[data-toast-type="info"]:not(.toast-exit)').forEach(t => dismissToast(t));
+  }
+  closeModal();
+  loadFileEditorPrefs();
+
+  if (_fileEditorState._closeTimer) {
+    clearTimeout(_fileEditorState._closeTimer);
+    _fileEditorState._closeTimer = null;
+  }
+
+  const reqId = ++_fileEditorState.requestSeq;
   const fileName = filePath.split('/').pop() || filePath;
   const parentDir = options.fallbackDir || getParentDirPath(filePath);
-  showToast(`Fetching ${fileName}...`);
+
+  _activeFileEditorCtx = {
+    filePath,
+    fileName,
+    parentDir,
+    pm2Id: options.pm2Id,
+    pm2Name: options.pm2Name || '',
+    fromFilesTab: Boolean(options.fromFilesTab),
+    options: { ...options }
+  };
+
+  _fileEditorState.isOpen = true;
+  _fileEditorState.isDirty = false;
+  _fileEditorState.isEditable = false;
+  _fileEditorState.isSaving = false;
+  _fileEditorState.originalContent = '';
+
+  const screen = document.getElementById('fileEditorScreen');
+  const titleEl = document.getElementById('fileEditorTitle');
+  const subtitleEl = document.getElementById('fileEditorSubtitle');
+  const pathBarEl = document.getElementById('fileEditorPathBar');
+  const loadingView = document.getElementById('fileEditorLoadingView');
+  const loadingPath = document.getElementById('fileEditorLoadingPath');
+  const textarea = document.getElementById('fileEditorContent');
+  const errorView = document.getElementById('fileEditorErrorView');
+  const statusEl = document.getElementById('fileEditorStatusText');
+  const dirtyBadge = document.getElementById('fileEditorDirtyBadge');
+  const reloadBtn = document.getElementById('btnFileReload');
+  const folderBtn = document.getElementById('btnFileOpenFolder');
+
+  if (titleEl) titleEl.textContent = fileName;
+  if (subtitleEl) subtitleEl.textContent = options.pm2Name ? `${options.pm2Name} • ${filePath}` : `Remote File • ${filePath}`;
+  if (pathBarEl) {
+    pathBarEl.textContent = filePath;
+    pathBarEl.title = filePath;
+  }
+  if (loadingPath) loadingPath.textContent = filePath;
+  if (dirtyBadge) dirtyBadge.style.display = 'none';
+  if (folderBtn) folderBtn.style.display = parentDir ? 'inline-flex' : 'none';
+  if (reloadBtn) reloadBtn.classList.add('is-spinning');
+
+  if (textarea) {
+    textarea.value = '';
+    textarea.style.display = 'none';
+  }
+  if (errorView) {
+    errorView.style.display = 'none';
+    errorView.innerHTML = '';
+  }
+  if (loadingView) loadingView.style.display = 'flex';
+  if (statusEl) statusEl.textContent = 'Loading file...';
+  applyFileEditorDisplayPrefs();
+  renderFileEditorFooterActions();
+
+  if (screen) {
+    screen.classList.remove('closing');
+    screen.style.display = 'flex';
+  }
 
   const qPath = shellSingleQuote(filePath);
   const cmd = `F=${qPath}; ` +
@@ -2405,83 +2717,131 @@ async function openRemoteFileEditor(filePath, options = {}) {
     `cat "$F"`;
 
   const res = await runSSHCommand(cmd);
+  if (reloadBtn) reloadBtn.classList.remove('is-spinning');
+  if (!_fileEditorState.isOpen || _fileEditorState.requestSeq !== reqId) return;
+
   const out = res.stdout || '';
 
   if (out.startsWith('__OPS_FILE_ERR__:')) {
-    const errCode = out.trim().split(':')[1];
+    const errParts = out.trim().split(':');
+    const errCode = errParts[1];
     if (errCode === 'IS_DIR') {
+      closeFileEditor(true);
       await openFolderInFiles(filePath);
       return;
     }
     if (errCode === 'BINARY' || errCode === 'NOT_FOUND' || errCode === 'TOO_LARGE') {
+      const sizeBytes = parseInt(errParts[2] || '0', 10);
       const reason = errCode === 'BINARY'
-        ? 'This entry point is a compiled binary or non-text executable.'
+        ? 'This file is a compiled binary or non-text file and cannot be edited as plain text.'
         : (errCode === 'TOO_LARGE'
-          ? 'This file exceeds 512 KB and cannot be safely edited inline.'
+          ? `This file (${sizeBytes > 0 ? formatBytes(sizeBytes) : '> 512 KB'}) exceeds the 512 KB inline editor limit.`
           : 'This file was not found on the remote server.');
-      openModal(`Cannot Edit ${fileName}`, `
-        <div class="editor-path-bar">
-          <span class="editor-path-text">${escapeHtml(filePath)}</span>
-        </div>
-        <p class="confirm-dialog-msg" style="margin-bottom:14px;">${escapeHtml(reason)}</p>
-        <div class="pm2-sheet-grid">
-          ${parentDir ? `<button type="button" class="pm2-sheet-btn full-span" onclick="openFolderInFiles(${escapeHtml(JSON.stringify(parentDir))})">${UI_ICONS.folder} Browse Folder (${escapeHtml(parentDir)})</button>` : ''}
-          ${options.pm2Id !== undefined && parentDir ? `
-            <button type="button" class="pm2-sheet-btn" onclick="openRemoteFileEditor(${escapeHtml(JSON.stringify(parentDir + '/package.json'))}, { pm2Id: ${Number(options.pm2Id)}, pm2Name: ${escapeHtml(JSON.stringify(options.pm2Name || ''))} })">${UI_ICONS.codeFile} package.json</button>
-            <button type="button" class="pm2-sheet-btn" onclick="openRemoteFileEditor(${escapeHtml(JSON.stringify(parentDir + '/ecosystem.config.js'))}, { pm2Id: ${Number(options.pm2Id)}, pm2Name: ${escapeHtml(JSON.stringify(options.pm2Name || ''))} })">${UI_ICONS.codeFile} ecosystem.config.js</button>
-          ` : ''}
-        </div>
-      `);
+      if (loadingView) loadingView.style.display = 'none';
+      if (errorView) {
+        errorView.innerHTML = `
+          <div class="file-editor-error-card">
+            <div class="file-editor-error-title">Cannot Edit ${escapeHtml(fileName)}</div>
+            <div class="editor-path-bar" style="margin-bottom:0;">
+              <span class="editor-path-text">${escapeHtml(filePath)}</span>
+            </div>
+            <p class="file-editor-error-msg">${escapeHtml(reason)}</p>
+            <div class="pm2-sheet-grid">
+              ${errCode === 'TOO_LARGE' ? `<button type="button" class="pm2-sheet-btn full-span" onclick="switchFileEditorToLogs()">${UI_ICONS.logs} View Tail in Log Viewer</button>` : ''}
+              ${parentDir ? `<button type="button" class="pm2-sheet-btn full-span" onclick="openFolderInFiles(${escapeHtml(JSON.stringify(parentDir))})">${UI_ICONS.folder} Browse Folder (${escapeHtml(parentDir)})</button>` : ''}
+              ${options.pm2Id !== undefined && parentDir ? `
+                <button type="button" class="pm2-sheet-btn" onclick="openRemoteFileEditor(${escapeHtml(JSON.stringify(parentDir + '/package.json'))}, { pm2Id: ${Number(options.pm2Id)}, pm2Name: ${escapeHtml(JSON.stringify(options.pm2Name || ''))} })">${UI_ICONS.codeFile} package.json</button>
+                <button type="button" class="pm2-sheet-btn" onclick="openRemoteFileEditor(${escapeHtml(JSON.stringify(parentDir + '/ecosystem.config.js'))}, { pm2Id: ${Number(options.pm2Id)}, pm2Name: ${escapeHtml(JSON.stringify(options.pm2Name || ''))} })">${UI_ICONS.codeFile} ecosystem.config.js</button>
+              ` : ''}
+            </div>
+          </div>
+        `;
+        errorView.style.display = 'flex';
+      }
+      if (statusEl) {
+        statusEl.textContent = errCode === 'TOO_LARGE' && sizeBytes > 0 ? `Too large (${formatBytes(sizeBytes)})` : errCode.replace('_', ' ');
+      }
+      renderFileEditorFooterActions();
       return;
     }
   }
 
-  _activeFileEditorCtx = {
-    filePath,
-    fileName,
-    parentDir,
-    pm2Id: options.pm2Id,
-    pm2Name: options.pm2Name || '',
-    fromFilesTab: Boolean(options.fromFilesTab)
-  };
-
-  const hasPM2 = options.pm2Id !== undefined && options.pm2Id !== null;
-  openModal(`Edit ${fileName}`, `
-    <div class="editor-path-bar">
-      <span class="editor-path-text">${escapeHtml(filePath)}</span>
-      <button type="button" class="btn btn-sm btn-secondary" onclick="closeModal(); viewFileAsLogs(${escapeHtml(JSON.stringify(filePath))}, ${escapeHtml(JSON.stringify(fileName))})">${UI_ICONS.logs} Logs</button>
-      <button type="button" class="btn btn-sm btn-secondary" onclick="openFolderInFiles(${escapeHtml(JSON.stringify(parentDir))})">Folder</button>
-    </div>
-    <div class="form-group">
-      <textarea id="modalFileContent" class="form-input font-mono" rows="13">${escapeHtml(out)}</textarea>
-    </div>
-    ${hasPM2
-      ? `<div class="modal-btn-row">
-           <button type="button" class="btn btn-secondary" onclick="saveRemoteFileContent(false)">Save File</button>
-           <button type="button" class="btn btn-primary" onclick="saveRemoteFileContent(true)">Save & Restart</button>
-         </div>`
-      : `<button type="button" class="btn btn-primary btn-block" onclick="saveRemoteFileContent(false)">Save Remote File</button>`
+  if (!res.success && res.exitCode !== 0 && !out) {
+    if (loadingView) loadingView.style.display = 'none';
+    if (errorView) {
+      errorView.innerHTML = `
+        <div class="file-editor-error-card">
+          <div class="file-editor-error-title">Failed to Open ${escapeHtml(fileName)}</div>
+          <div class="editor-path-bar" style="margin-bottom:0;">
+            <span class="editor-path-text">${escapeHtml(filePath)}</span>
+          </div>
+          <p class="file-editor-error-msg">${escapeHtml(res.stderr || 'Permission denied or SSH command failed.')}</p>
+          <div class="pm2-sheet-grid">
+            <button type="button" class="pm2-sheet-btn full-span" onclick="reloadActiveFileEditor()">${UI_ICONS.restart} Retry</button>
+            ${parentDir ? `<button type="button" class="pm2-sheet-btn full-span" onclick="openFolderInFiles(${escapeHtml(JSON.stringify(parentDir))})">${UI_ICONS.folder} Browse Folder (${escapeHtml(parentDir)})</button>` : ''}
+          </div>
+        </div>
+      `;
+      errorView.style.display = 'flex';
     }
-  `);
+    if (statusEl) statusEl.textContent = 'Read failed';
+    renderFileEditorFooterActions();
+    return;
+  }
+
+  _fileEditorState.originalContent = out;
+  _fileEditorState.isDirty = false;
+  _fileEditorState.isEditable = true;
+
+  if (loadingView) loadingView.style.display = 'none';
+  if (errorView) errorView.style.display = 'none';
+  if (textarea) {
+    textarea.value = out;
+    textarea.style.display = 'block';
+    textarea.scrollTop = 0;
+  }
+  applyFileEditorDisplayPrefs();
+  updateFileEditorDirtyUI('Loaded');
+  renderFileEditorFooterActions();
 }
 
 async function saveRemoteFileContent(restartPM2 = false) {
   const ctx = _activeFileEditorCtx;
-  if (!ctx || !ctx.filePath) return;
-  const contentEl = document.getElementById('modalFileContent');
+  if (!ctx || !ctx.filePath || !_fileEditorState.isEditable || _fileEditorState.isSaving) return;
+  const contentEl = document.getElementById('fileEditorContent');
   if (!contentEl) return;
   const content = contentEl.value;
+  const reqId = _fileEditorState.requestSeq;
 
+  _fileEditorState.isSaving = true;
+  renderFileEditorFooterActions();
+  updateFileEditorDirtyUI();
   showToast(`Saving ${ctx.fileName}...`);
+
   const eofMarker = `__OPSDECK_EOF_${Date.now()}__`;
   const res = await runSSHCommand(`cat << '${eofMarker}' > ${shellSingleQuote(ctx.filePath)}\n${content}\n${eofMarker}`);
 
+  if (_fileEditorState.requestSeq === reqId) {
+    _fileEditorState.isSaving = false;
+  }
+
   if (res.exitCode !== 0) {
+    if (_fileEditorState.isOpen && _fileEditorState.requestSeq === reqId) {
+      renderFileEditorFooterActions();
+      updateFileEditorDirtyUI();
+    }
     showToast(`Failed to save ${ctx.fileName}: ${res.stderr || 'Permission denied'}`, 'error');
     return;
   }
 
-  closeModal();
+  if (_fileEditorState.isOpen && _fileEditorState.requestSeq === reqId) {
+    _fileEditorState.originalContent = content;
+    _fileEditorState.isDirty = false;
+    const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    updateFileEditorDirtyUI(`Saved ${timeStr}`);
+    renderFileEditorFooterActions();
+  }
+
   if (restartPM2 && ctx.pm2Id !== undefined && ctx.pm2Id !== null) {
     showToast(`Saved ${ctx.fileName}, restarting ${ctx.pm2Name || ctx.pm2Id}...`);
     await executePM2Control(ctx.pm2Id, 'restart', ctx.pm2Name || String(ctx.pm2Id));
@@ -2806,8 +3166,9 @@ async function fetchLivePM2() {
       envVars[k] = String(v);
     });
 
+    const rawId = (p.pm_id !== undefined && p.pm_id !== null) ? p.pm_id : env.pm_id;
     return {
-      id: p.pm_id,
+      id: rawId,
       name: p.name || 'app',
       status: env.status || 'unknown',
       cpu: typeof monit.cpu === 'number' ? monit.cpu : (parseFloat(monit.cpu) || 0),
@@ -2850,31 +3211,22 @@ function createPM2CardEl() {
   const card = document.createElement('div');
   card.className = 'pm2-card';
   card.innerHTML = `
-    <div class="item-header pm2-card-header">
+    <div class="pm2-card-header">
       <div class="pm2-header-left">
         <div class="pm2-title-row">
+          <span class="pm2-status-slot"></span>
           <span class="pm2-id-pill"></span>
           <span class="pm2-app-name"></span>
-          <span class="pm2-mode-pill"></span>
         </div>
-        <div class="item-sub pm2-meta-line"></div>
+        <div class="pm2-offline-sub" style="display:none;"></div>
       </div>
-      <div class="pm2-status-slot"></div>
+      <div class="pm2-top-actions"></div>
     </div>
-    <button type="button" class="pm2-path-chip">
-      <span class="pm2-path-icon">${UI_ICONS.codeFile}</span>
-      <span class="pm2-path-text"></span>
-      <span class="pm2-path-cta">Open</span>
-    </button>
     <div class="pm2-stats-grid">
       <div class="stat-box"><span class="stat-lbl">CPU</span><span class="stat-val pm2-cpu" style="color:var(--accent-cyan);"></span></div>
       <div class="stat-box"><span class="stat-lbl">RAM</span><span class="stat-val pm2-mem" style="color:var(--text-info-accent);"></span></div>
       <div class="stat-box"><span class="stat-lbl">Uptime</span><span class="stat-val pm2-uptime" style="color:var(--text-success-accent);"></span></div>
       <div class="stat-box"><span class="stat-lbl">Restarts</span><span class="stat-val pm2-restarts" style="color:var(--accent-warning);"></span></div>
-    </div>
-    <div class="pm2-actions-wrap">
-      <div class="pm2-primary-controls"></div>
-      <div class="pm2-secondary-controls"></div>
     </div>
   `;
   return card;
@@ -2883,6 +3235,7 @@ function createPM2CardEl() {
 function updatePM2CardEl(card, p) {
   const isOnline = p.status === 'online';
   const pid = Number(p.id);
+  const targetArg = Number.isFinite(pid) ? String(pid) : escapeHtml(JSON.stringify(String(p.name || '')));
 
   card.classList.toggle('is-online', isOnline);
   card.classList.toggle('is-offline', !isOnline);
@@ -2890,20 +3243,9 @@ function updatePM2CardEl(card, p) {
   setElTextIfChanged(card.querySelector('.pm2-id-pill'), `#${p.id}`);
   setElTextIfChanged(card.querySelector('.pm2-app-name'), p.name);
 
-  const modeEl = card.querySelector('.pm2-mode-pill');
-  const modeLabel = p.execMode === 'cluster' ? `cluster ×${p.instances || 1}` : (p.execMode || 'fork');
-  if (modeEl) {
-    setElTextIfChanged(modeEl, modeLabel);
-  }
-
-  const metaParts = [`PID ${p.pid || '—'}`];
-  if (p.interpreter) metaParts.push(p.interpreter.split('/').pop());
-  if (p.nodeVersion) metaParts.push(`v${p.nodeVersion}`);
-  if (p.watch) metaParts.push('watch');
-  setElTextIfChanged(card.querySelector('.pm2-meta-line'), metaParts.join(' • '));
-
-  // Online shows only a green dot; offline/errored shows a compact status pill
+  // Compact status dot next to title; show status label subtext only when not online
   const statusSlot = card.querySelector('.pm2-status-slot');
+  const offlineSub = card.querySelector('.pm2-offline-sub');
   const statusSig = `${isOnline ? 'online' : p.status}`;
   if (statusSlot && statusSlot.dataset.statusSig !== statusSig) {
     statusSlot.dataset.statusSig = statusSig;
@@ -2911,22 +3253,19 @@ function updatePM2CardEl(card, p) {
       statusSlot.innerHTML = `<span class="pm2-dot pm2-dot-online is-live" title="Online" aria-label="Online"></span>`;
     } else {
       const isWarn = /launching|stopping|waiting/i.test(p.status);
-      const badgeCls = isWarn ? 'badge-warning' : 'badge-errored';
       const dotCls = isWarn ? 'pm2-dot-warn' : 'pm2-dot-offline';
-      statusSlot.innerHTML = `<span class="badge ${badgeCls} pm2-status-badge"><span class="pm2-dot ${dotCls}"></span>${escapeHtml(p.status)}</span>`;
+      statusSlot.innerHTML = `<span class="pm2-dot ${dotCls}" title="${escapeHtml(p.status)}" aria-label="${escapeHtml(p.status)}"></span>`;
     }
   }
-
-  const pathChip = card.querySelector('.pm2-path-chip');
-  const displayPath = p.execPath || p.cwd || '';
-  if (pathChip) {
-    if (displayPath) {
-      pathChip.style.display = 'flex';
-      setElTextIfChanged(pathChip.querySelector('.pm2-path-text'), displayPath);
-      setElTextIfChanged(pathChip.querySelector('.pm2-path-cta'), p.execPath ? 'Open' : 'Folder');
-      pathChip.onclick = p.execPath ? () => openPM2File(pid) : () => openPM2Folder(pid);
+  if (offlineSub) {
+    if (isOnline) {
+      offlineSub.style.display = 'none';
+      offlineSub.textContent = '';
     } else {
-      pathChip.style.display = 'none';
+      const isWarn = /launching|stopping|waiting/i.test(p.status);
+      offlineSub.style.display = 'inline-block';
+      offlineSub.className = `pm2-offline-sub ${isWarn ? 'is-warn' : 'is-err'}`;
+      setElTextIfChanged(offlineSub, p.status || 'stopped');
     }
   }
 
@@ -2935,23 +3274,17 @@ function updatePM2CardEl(card, p) {
   setElTextIfChanged(card.querySelector('.pm2-uptime'), p.uptime || '—');
   setElTextIfChanged(card.querySelector('.pm2-restarts'), `${p.restarts}`);
 
-  const primaryEl = card.querySelector('.pm2-primary-controls');
-  const secondaryEl = card.querySelector('.pm2-secondary-controls');
-  const ctrlSig = `${pid}:${isOnline ? '1' : '0'}:${p.execPath ? '1' : '0'}:${p.cwd ? '1' : '0'}`;
-  if (primaryEl && secondaryEl && primaryEl.dataset.ctrlSig !== ctrlSig) {
-    primaryEl.dataset.ctrlSig = ctrlSig;
-    primaryEl.innerHTML = (isOnline
-      ? `<button type="button" class="btn btn-sm btn-secondary" onclick="controlPM2(${pid}, 'restart')">${UI_ICONS.restart} Restart</button>
-         <button type="button" class="btn btn-sm btn-danger-outline" onclick="controlPM2(${pid}, 'stop')">${UI_ICONS.stop} Stop</button>`
-      : `<button type="button" class="btn btn-sm btn-primary" onclick="controlPM2(${pid}, 'start')">${UI_ICONS.play} Start</button>`) +
-      `<button type="button" class="btn btn-sm btn-secondary" onclick="viewPM2Logs(${pid})">${UI_ICONS.logs} Logs</button>`;
-
-    secondaryEl.innerHTML = `
-      <button type="button" class="pm2-tool-btn" onclick="openPM2File(${pid})" title="Open entry file">${UI_ICONS.codeFile} <span>File</span></button>
-      <button type="button" class="pm2-tool-btn" onclick="openPM2EnvModal(${pid})" title="Update .env or PM2 environment">${UI_ICONS.env} <span>Env</span></button>
-      <button type="button" class="pm2-tool-btn" onclick="openPM2Folder(${pid})" title="Browse app directory">${UI_ICONS.folder} <span>Dir</span></button>
-      <button type="button" class="pm2-tool-btn pm2-tool-more" onclick="openPM2MoreModal(${pid})" title="More PM2 actions" aria-label="More actions">${UI_ICONS.more}</button>
-    `;
+  const topActionsEl = card.querySelector('.pm2-top-actions');
+  const ctrlSig = `${targetArg}:${isOnline ? '1' : '0'}`;
+  if (topActionsEl && topActionsEl.dataset.ctrlSig !== ctrlSig) {
+    topActionsEl.dataset.ctrlSig = ctrlSig;
+    const primaryIcons = isOnline
+      ? `<button type="button" class="pm2-icon-btn" onclick="controlPM2(${targetArg}, 'restart')" title="Restart ${escapeHtml(p.name)}" aria-label="Restart">${UI_ICONS.restart}</button>
+         <button type="button" class="pm2-icon-btn is-danger" onclick="controlPM2(${targetArg}, 'stop')" title="Stop ${escapeHtml(p.name)}" aria-label="Stop">${UI_ICONS.stop}</button>`
+      : `<button type="button" class="pm2-icon-btn is-primary" onclick="controlPM2(${targetArg}, 'start')" title="Start ${escapeHtml(p.name)}" aria-label="Start">${UI_ICONS.play}</button>`;
+    topActionsEl.innerHTML = primaryIcons +
+      `<button type="button" class="pm2-icon-btn" onclick="viewPM2Logs(${targetArg})" title="Logs ${escapeHtml(p.name)}" aria-label="Logs">${UI_ICONS.logs}</button>
+       <button type="button" class="pm2-icon-btn pm2-icon-more" onclick="openPM2MoreModal(${targetArg})" title="More options" aria-label="More options">${UI_ICONS.more}</button>`;
   }
 }
 
@@ -3060,7 +3393,15 @@ function renderPM2() {
 async function executePM2Control(target, action, displayName) {
   const allowed = ['start', 'stop', 'restart', 'reload', 'restart_env', 'delete', 'flush'];
   if (!allowed.includes(action)) return;
-  const label = displayName || String(target);
+  const resolvedTarget = (target !== undefined && target !== null && String(target) !== '' && String(target) !== 'NaN')
+    ? target
+    : displayName;
+  if (resolvedTarget === undefined || resolvedTarget === null || String(resolvedTarget) === '') {
+    showToast(`Invalid PM2 target for ${action}`, 'error');
+    return;
+  }
+
+  const label = displayName || String(resolvedTarget);
   const trackAction = action === 'restart_env' ? 'restart' : action;
   recordRecentAction({
     id: `pm2:${trackAction}:${label}`,
@@ -3068,23 +3409,50 @@ async function executePM2Control(target, action, displayName) {
     title: `${capitalizeWord(trackAction)} ${label}`,
     subtitle: 'PM2 Process',
     category: 'pm2',
-    params: { action: trackAction, procId: target, procName: label }
+    params: { action: trackAction, procId: resolvedTarget, procName: label }
   });
 
-  const qTarget = shellSingleQuote(String(target));
-  let cmd = `pm2 ${action} ${qTarget} 2>&1`;
-  let verbLabel = action;
-  if (action === 'restart_env') {
-    cmd = `pm2 restart ${qTarget} --update-env 2>&1`;
-    verbLabel = 'restart --update-env';
+  const buildCmd = (tgt) => {
+    const qTarget = shellSingleQuote(String(tgt));
+    return action === 'restart_env'
+      ? `pm2 restart ${qTarget} --update-env </dev/null 2>&1`
+      : `pm2 ${action} ${qTarget} </dev/null 2>&1`;
+  };
+  const isResOk = (r) => {
+    const out = stripAnsiCodes((r && r.stdout) || '');
+    return !!r && r.exitCode === 0 && !out.includes('__PM2_NOT_FOUND__') && !/\[PM2\]\[ERROR\]/i.test(out);
+  };
+
+  const verbLabel = action === 'restart_env' ? 'restart --update-env' : action;
+  showToast(`Executing pm2 ${verbLabel} ${label}...`);
+
+  let res = await runPM2Command(buildCmd(resolvedTarget));
+  const sudoEnabled = !!(appState.activeServer && appState.activeServer.useSudo && appState.activeServer.user !== 'root');
+
+  if (!isResOk(res) && sudoEnabled) {
+    const altSudo = !(appState.pm2UseSudo === true);
+    const altRes = await runPM2Command(buildCmd(resolvedTarget), { forceSudo: altSudo });
+    if (isResOk(altRes)) {
+      appState.pm2UseSudo = altSudo;
+      res = altRes;
+    }
   }
 
-  showToast(`Executing pm2 ${verbLabel} ${label}...`);
-  const res = await runPM2Command(cmd);
+  if (!isResOk(res) && displayName && String(displayName) !== String(resolvedTarget)) {
+    const cleanAttempt = stripAnsiCodes((res && (res.stdout || res.stderr)) || '');
+    if (/not found|doesn'?t exist|unknown/i.test(cleanAttempt)) {
+      const nameRes = await runPM2Command(buildCmd(displayName));
+      if (isResOk(nameRes)) {
+        res = nameRes;
+      }
+    }
+  }
+
   await fetchLivePM2();
   renderPM2();
-  const ok = res.exitCode === 0 && !(res.stdout || '').includes('__PM2_NOT_FOUND__');
-  showToast(ok ? `PM2 ${label} ${verbLabel} completed` : (res.stdout || res.stderr || `PM2 ${verbLabel} failed`).trim(), ok ? 'success' : 'error');
+  const ok = isResOk(res);
+  const errText = stripAnsiCodes((res && (res.stdout || res.stderr || res.error)) || '').trim();
+  showToast(ok ? `PM2 ${label} ${verbLabel} completed` : (errText || `PM2 ${verbLabel} failed`), ok ? 'success' : 'error');
 }
 
 async function controlPM2(id, action) {
@@ -3095,9 +3463,10 @@ async function controlPM2(id, action) {
 
 async function savePM2ProcessList() {
   showToast('Saving PM2 process list...');
-  const res = await runPM2Command(`pm2 save 2>&1`);
-  const ok = res.exitCode === 0 && !(res.stdout || '').includes('__PM2_NOT_FOUND__');
-  showToast(ok ? 'Saved PM2 process list' : (res.stdout || res.stderr || 'pm2 save failed').trim(), !ok);
+  const res = await runPM2Command(`pm2 save </dev/null 2>&1`);
+  const cleanOut = stripAnsiCodes((res && (res.stdout || res.stderr || res.error)) || '').trim();
+  const ok = !!res && res.exitCode === 0 && !cleanOut.includes('__PM2_NOT_FOUND__');
+  showToast(ok ? 'Saved PM2 process list' : (cleanOut || 'pm2 save failed'), !ok);
 }
 
 async function openPM2File(procId) {
@@ -3399,27 +3768,60 @@ async function applyPM2RuntimeEnv() {
   const assignments = entries.map(([k, v]) => `${k}=${shellSingleQuote(String(v))}`).join(' ');
   closeModal();
   showToast(`Updating ${entries.length} env var(s) for ${procName}...`);
-  const res = await runPM2Command(`${assignments} pm2 restart ${shellSingleQuote(String(procId))} --update-env 2>&1`);
+  const res = await runPM2Command(`${assignments} pm2 restart ${shellSingleQuote(String(procId))} --update-env </dev/null 2>&1`);
   await fetchLivePM2();
   renderPM2();
-  const ok = res.exitCode === 0 && !(res.stdout || '').includes('__PM2_NOT_FOUND__');
-  showToast(ok ? `Updated env & restarted ${procName}` : (res.stdout || res.stderr || 'Failed to update PM2 env').trim(), ok ? 'success' : 'error');
+  const cleanOut = stripAnsiCodes((res && (res.stdout || res.stderr || res.error)) || '').trim();
+  const ok = !!res && res.exitCode === 0 && !cleanOut.includes('__PM2_NOT_FOUND__');
+  showToast(ok ? `Updated env & restarted ${procName}` : (cleanOut || 'Failed to update PM2 env'), ok ? 'success' : 'error');
 }
 
 function openPM2MoreModal(procId) {
   const proc = getPM2Proc(procId);
   if (!proc) return;
   const pid = Number(proc.id);
+  const modeLabel = proc.execMode === 'cluster' ? `cluster ×${proc.instances || 1}` : (proc.execMode || 'fork');
+  const runtimeParts = [proc.interpreter ? proc.interpreter.split('/').pop() : '', proc.nodeVersion ? `v${proc.nodeVersion}` : ''];
+  if (proc.watch) runtimeParts.push('watch');
+  const runtimeLabel = runtimeParts.filter(Boolean).join(' • ') || '—';
+  const isOnline = proc.status === 'online';
+
   openModal(`${proc.name} (#${pid})`, `
+    <div class="pm2-more-meta">
+      <div class="pm2-more-meta-item">
+        <span class="pm2-more-meta-lbl">Status</span>
+        <span class="pm2-more-meta-val ${isOnline ? 'is-online' : 'is-offline'}">${escapeHtml(proc.status || 'unknown')}</span>
+      </div>
+      <div class="pm2-more-meta-item">
+        <span class="pm2-more-meta-lbl">PID</span>
+        <span class="pm2-more-meta-val">${escapeHtml(String(proc.pid || '—'))}</span>
+      </div>
+      <div class="pm2-more-meta-item">
+        <span class="pm2-more-meta-lbl">Mode</span>
+        <span class="pm2-more-meta-val">${escapeHtml(modeLabel)}</span>
+      </div>
+      <div class="pm2-more-meta-item">
+        <span class="pm2-more-meta-lbl">Runtime</span>
+        <span class="pm2-more-meta-val">${escapeHtml(runtimeLabel)}</span>
+      </div>
+      ${proc.cwd ? `
+        <div class="pm2-more-meta-item full-span">
+          <span class="pm2-more-meta-lbl">Directory</span>
+          <span class="pm2-more-meta-val is-path">${escapeHtml(proc.cwd)}</span>
+        </div>` : ''}
+      ${proc.execPath ? `
+        <div class="pm2-more-meta-item full-span">
+          <span class="pm2-more-meta-lbl">Script</span>
+          <span class="pm2-more-meta-val is-path">${escapeHtml(proc.execPath)}</span>
+        </div>` : ''}
+    </div>
     <div class="pm2-sheet-grid">
-      <button type="button" class="pm2-sheet-btn" onclick="closeModal(); openPM2File(${pid})">${UI_ICONS.codeFile} Open Entry File</button>
       <button type="button" class="pm2-sheet-btn" onclick="closeModal(); openPM2EnvModal(${pid})">${UI_ICONS.env} Update Env</button>
       <button type="button" class="pm2-sheet-btn" onclick="closeModal(); openPM2Folder(${pid})">${UI_ICONS.folder} Browse Folder</button>
-      <button type="button" class="pm2-sheet-btn" onclick="closeModal(); viewPM2Logs(${pid})">${UI_ICONS.logs} View Logs</button>
       <button type="button" class="pm2-sheet-btn" onclick="closeModal(); controlPM2(${pid}, 'reload')">${UI_ICONS.restart} Reload (0-downtime)</button>
       <button type="button" class="pm2-sheet-btn" onclick="closeModal(); controlPM2(${pid}, 'restart_env')">${UI_ICONS.restart} Restart (--update-env)</button>
       <button type="button" class="pm2-sheet-btn" onclick="closeModal(); controlPM2(${pid}, 'flush')">${UI_ICONS.trash} Flush App Logs</button>
-      <button type="button" class="pm2-sheet-btn" onclick="openPM2InfoModal(${pid})">${UI_ICONS.info} Process Details</button>
+      <button type="button" class="pm2-sheet-btn" onclick="openPM2InfoModal(${pid})">${UI_ICONS.info} Full Details</button>
       <button type="button" class="pm2-sheet-btn danger full-span" onclick="confirmDeletePM2(${pid})">${UI_ICONS.trash} Delete from PM2</button>
     </div>
   `);
@@ -3498,14 +3900,15 @@ async function flushPM2Logs() {
     category: 'pm2',
     params: {}
   });
-  const res = await runPM2Command(`pm2 flush 2>&1`);
-  const ok = res.exitCode === 0;
+  const res = await runPM2Command(`pm2 flush </dev/null 2>&1`);
+  const cleanOut = stripAnsiCodes((res && (res.stdout || res.stderr || res.error)) || '').trim();
+  const ok = !!res && res.exitCode === 0;
   if (ok) {
     appState.pm2JunkSize = '0 B';
     const junkEl = document.getElementById('pm2JunkSize');
     if (junkEl) junkEl.textContent = '0 B';
   }
-  showToast(ok ? 'Flushed PM2 log files' : (res.stdout || res.stderr || 'PM2 flush failed').trim(), !ok);
+  showToast(ok ? 'Flushed PM2 log files' : (cleanOut || 'PM2 flush failed'), !ok);
 }
 
 async function cleanPM2Disk() {
@@ -3517,13 +3920,14 @@ async function cleanPM2Disk() {
     category: 'pm2',
     params: {}
   });
-  const res = await runPM2Command(`pm2 cleardump 2>&1`);
-  const ok = res.exitCode === 0;
+  const res = await runPM2Command(`pm2 cleardump </dev/null 2>&1`);
+  const cleanOut = stripAnsiCodes((res && (res.stdout || res.stderr || res.error)) || '').trim();
+  const ok = !!res && res.exitCode === 0;
   if (ok) {
     await fetchLivePM2();
     renderPM2();
   }
-  showToast(ok ? 'PM2 disk space reclaimed' : (res.stdout || res.stderr || 'PM2 clean failed').trim(), !ok);
+  showToast(ok ? 'PM2 disk space reclaimed' : (cleanOut || 'PM2 clean failed'), !ok);
 }
 
 async function viewPM2Logs(procId, initialStream = 'all') {
@@ -4045,6 +4449,8 @@ function initPullToRefresh() {
   let pullDist = 0;
 
   const isOverlayOpen = () => {
+    const fileScreen = document.getElementById('fileEditorScreen');
+    if (fileScreen && fileScreen.style.display === 'flex') return true;
     const logScreen = document.getElementById('logViewerScreen');
     if (logScreen && logScreen.style.display === 'flex') return true;
     const login = document.getElementById('loginScreen');
@@ -5240,14 +5646,19 @@ async function editFileFromLogViewer() {
 }
 
 window.__handleAndroidBack = function() {
-  const logScreen = document.getElementById('logViewerScreen');
-  if (logScreen && logScreen.style.display === 'flex') {
-    closeLogViewer();
-    return true;
-  }
   const modalOverlay = document.getElementById('modalOverlay');
   if (modalOverlay && modalOverlay.classList.contains('active')) {
     closeModal();
+    return true;
+  }
+  const fileScreen = document.getElementById('fileEditorScreen');
+  if (fileScreen && fileScreen.style.display === 'flex') {
+    closeFileEditor();
+    return true;
+  }
+  const logScreen = document.getElementById('logViewerScreen');
+  if (logScreen && logScreen.style.display === 'flex') {
+    closeLogViewer();
     return true;
   }
   const loginScreen = document.getElementById('loginScreen');

@@ -29,7 +29,13 @@ gradle assembleRelease   # outputs app/build/outputs/apk/release/ServerCTL-v<ver
 gradle assembleDebug     # outputs app/build/outputs/apk/debug/ServerCTL-v<version>-debug.apk
 ```
 
-For production release signing, supply `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` (as Gradle properties, environment variables, or GitHub Actions secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`). If omitted, release builds fall back to the local debug signing key so generated APKs remain installable.
+For production release signing (required so Google Play Protect and Android security scanners do not block the APK as debug-signed), generate a keystore once with:
+
+```bash
+make keystore
+```
+
+Or supply `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` via `keystore.properties` (gitignored), Gradle properties, environment variables, or GitHub Actions secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`). Release builds (`assembleRelease` / `bundleRelease`) refuse to fall back to the Android debug key.
 
 ## License
 

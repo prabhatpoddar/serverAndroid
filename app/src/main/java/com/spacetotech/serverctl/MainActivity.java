@@ -6,6 +6,7 @@ import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
@@ -24,6 +25,8 @@ import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -41,7 +44,10 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.biometric.BiometricManager;
 import androidx.biometric.BiometricPrompt;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.jcraft.jsch.ChannelExec;
@@ -53,7 +59,9 @@ import com.jcraft.jsch.UserInfo;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
@@ -61,6 +69,7 @@ import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -68,9 +77,11 @@ import java.util.concurrent.Executors;
 public class MainActivity extends AppCompatActivity {
 
     private static final int MAX_BACKUP_BYTES = 25 * 1024 * 1024;
+    private static final String ASSET_INDEX_URL = "file:///android_asset/www/index.html";
     private static final String THEME_PREFS_NAME = "opsdeck_ui_prefs";
     private static final String KEY_APP_THEME = "app_theme";
 
+    private View rootContainer;
     private WebView webView;
     private SSHBridge sshBridge;
     private BackupBridge backupBridge;
@@ -102,7 +113,7 @@ public class MainActivity extends AppCompatActivity {
     private final StringBuilder enteredPin = new StringBuilder();
     private final Handler lockUiHandler = new Handler(Looper.getMainLooper());
     private Runnable lockoutCountdownRunnable;
-    private boolean isAppLocked = false;
+    private volatile boolean isAppLocked = false;
     private boolean hasAutoPromptedForCurrentLock = false;
     private boolean promptActive = false;
     private boolean suppressBackgroundLock = false;
@@ -119,7 +130,20 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         setContentView(R.layout.activity_main);
+
+        rootContainer = findViewById(R.id.rootContainer);
+        if (rootContainer != null) {
+            ViewCompat.setOnApplyWindowInsetsListener(rootContainer, (view, windowInsets) -> {
+                Insets bars = windowInsets.getInsets(
+                        WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                );
+                Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+                view.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, ime.bottom));
+                return WindowInsetsCompat.CONSUMED;
+            });
+        }
 
         appLockHelper = new AppLockHelper(this);
         initAppLockViews();
@@ -176,6 +200,9 @@ public class MainActivity extends AppCompatActivity {
                 }
         );
 
+        boolean isDebuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        WebView.setWebContentsDebuggingEnabled(isDebuggable);
+
         webView = findViewById(R.id.webview);
         webView.setBackgroundColor(Color.parseColor("#090e1a"));
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -184,13 +211,20 @@ public class MainActivity extends AppCompatActivity {
         webSettings.setJavaScriptEnabled(true);
         webSettings.setDomStorageEnabled(true);
         webSettings.setDatabaseEnabled(true);
-        webSettings.setAllowFileAccess(true);
-        webSettings.setAllowContentAccess(true);
+        webSettings.setAllowFileAccess(false);
+        webSettings.setAllowContentAccess(false);
+        webSettings.setAllowFileAccessFromFileURLs(false);
+        webSettings.setAllowUniversalAccessFromFileURLs(false);
+        webSettings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        webSettings.setGeolocationEnabled(false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            webSettings.setSafeBrowsingEnabled(true);
+        }
         webSettings.setLoadWithOverviewMode(true);
         webSettings.setUseWideViewPort(true);
         webSettings.setCacheMode(WebSettings.LOAD_DEFAULT);
 
-        sshBridge = new SSHBridge(webView);
+        sshBridge = new SSHBridge(webView, () -> isAppLocked);
         webView.addJavascriptInterface(sshBridge, "AndroidSSH");
 
         backupBridge = new BackupBridge();
@@ -204,6 +238,28 @@ public class MainActivity extends AppCompatActivity {
         applyNativeTheme(getSavedNativeTheme());
 
         webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri url = request != null ? request.getUrl() : null;
+                return !isAllowedAssetUri(url);
+            }
+
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri url = request != null ? request.getUrl() : null;
+                if (!isAllowedAssetUri(url)) {
+                    return new WebResourceResponse(
+                            "text/plain",
+                            "UTF-8",
+                            403,
+                            "Forbidden",
+                            null,
+                            new ByteArrayInputStream(new byte[0])
+                    );
+                }
+                return super.shouldInterceptRequest(view, request);
+            }
+
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
@@ -279,7 +335,18 @@ public class MainActivity extends AppCompatActivity {
         }
 
         handleIncomingIntent(getIntent());
-        webView.loadUrl("file:///android_asset/www/index.html");
+        webView.loadUrl(ASSET_INDEX_URL);
+    }
+
+    private static boolean isAllowedAssetUri(Uri uri) {
+        if (uri == null || !"file".equalsIgnoreCase(uri.getScheme())) {
+            return false;
+        }
+        String path = uri.getPath();
+        if (path == null || path.contains("..")) {
+            return false;
+        }
+        return path.startsWith("/android_asset/www/");
     }
 
     @Override
@@ -326,7 +393,7 @@ public class MainActivity extends AppCompatActivity {
         } else if (Intent.ACTION_SEND.equals(action)) {
             uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
         }
-        if (uri == null) {
+        if (uri == null || !isSafeIncomingBackupUri(uri)) {
             return;
         }
 
@@ -354,12 +421,49 @@ public class MainActivity extends AppCompatActivity {
         synchronized (pendingBackupLock) {
             hasPending = pendingBackupBase64 != null && !pendingBackupBase64.isEmpty();
         }
-        if (hasPending && webPageLoaded && webView != null) {
+        if (hasPending && !isAppLocked && webPageLoaded && webView != null) {
             webView.post(() -> webView.evaluateJavascript(
                     "window.__onExternalBackupReady && window.__onExternalBackupReady();",
                     null
             ));
         }
+    }
+
+    private boolean isSafeIncomingBackupUri(Uri uri) {
+        String scheme = uri.getScheme();
+        if (scheme == null) {
+            return false;
+        }
+        if ("content".equalsIgnoreCase(scheme)) {
+            String authority = uri.getAuthority();
+            if (authority != null && authority.startsWith(getPackageName())) {
+                return false;
+            }
+            return true;
+        }
+        if ("file".equalsIgnoreCase(scheme)) {
+            String rawPath = uri.getPath();
+            if (rawPath == null || rawPath.trim().isEmpty()) {
+                return false;
+            }
+            try {
+                String canonical = new File(rawPath).getCanonicalPath();
+                String appDataDir = getApplicationInfo().dataDir;
+                if (appDataDir != null) {
+                    String canonicalAppData = new File(appDataDir).getCanonicalPath();
+                    if (canonical.equals(canonicalAppData) || canonical.startsWith(canonicalAppData + File.separator)) {
+                        return false;
+                    }
+                }
+                if (canonical.startsWith("/proc/") || canonical.startsWith("/sys/")) {
+                    return false;
+                }
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+        return false;
     }
 
     private byte[] readUriBytes(Uri uri, int maxBytes) throws Exception {
@@ -459,8 +563,13 @@ public class MainActivity extends AppCompatActivity {
             lightIcons = false;
         }
 
-        getWindow().setStatusBarColor(statusColor);
-        getWindow().setNavigationBarColor(navColor);
+        if (rootContainer != null) {
+            rootContainer.setBackgroundColor(statusColor);
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            getWindow().setStatusBarColor(statusColor);
+            getWindow().setNavigationBarColor(navColor);
+        }
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
         if (controller != null) {
             controller.setAppearanceLightStatusBars(lightIcons);
@@ -488,6 +597,9 @@ public class MainActivity extends AppCompatActivity {
     public class BackupBridge {
         @JavascriptInterface
         public String parseBackupBase64(String base64Data, String password) {
+            if (isAppLocked) {
+                return "{\"success\":false,\"errorCode\":\"APP_LOCKED\",\"error\":\"Unlock OpsDeck before importing a backup.\"}";
+            }
             try {
                 String clean = base64Data != null ? base64Data.trim() : "";
                 if (clean.isEmpty()) {
@@ -504,6 +616,10 @@ public class MainActivity extends AppCompatActivity {
         public String consumePendingExternalBackup() {
             JSONObject res = new JSONObject();
             try {
+                if (isAppLocked) {
+                    res.put("hasPending", false);
+                    return res.toString();
+                }
                 String b64;
                 String fname;
                 synchronized (pendingBackupLock) {
@@ -713,6 +829,7 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         applyNativeTheme(getSavedNativeTheme());
+        notifyExternalBackupIfPending();
     }
 
     private void triggerAutoUnlockPromptIfApplicable() {
@@ -801,7 +918,11 @@ public class MainActivity extends AppCompatActivity {
             if (result.success) {
                 unlockApp();
             } else {
-                keyView.performHapticFeedback(HapticFeedbackConstants.REJECT);
+                keyView.performHapticFeedback(
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                                ? HapticFeedbackConstants.REJECT
+                                : HapticFeedbackConstants.LONG_PRESS
+                );
                 updatePinDots(true);
                 enteredPin.setLength(0);
                 if (lockPinStatusText != null) {
@@ -1351,23 +1472,37 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    public interface LockStateProvider {
+        boolean isLocked();
+    }
+
     public static class SSHBridge {
         private static final int CONNECT_TIMEOUT_MS = 15000;
         private static final int SOCKET_TIMEOUT_MS = 20000;
-        private static final int COMMAND_TIMEOUT_MS = 15000;
+        private static final int COMMAND_TIMEOUT_MS = 30000;
         private static final int SERVER_ALIVE_INTERVAL_MS = 15000;
 
         private final WebView webView;
+        private final LockStateProvider lockStateProvider;
         private final ExecutorService executor = Executors.newCachedThreadPool();
         private final Object sessionLock = new Object();
         private Session session;
 
         public SSHBridge() {
-            this(null);
+            this(null, null);
         }
 
         public SSHBridge(WebView webView) {
+            this(webView, null);
+        }
+
+        public SSHBridge(WebView webView, LockStateProvider lockStateProvider) {
             this.webView = webView;
+            this.lockStateProvider = lockStateProvider;
+        }
+
+        private boolean isLocked() {
+            return lockStateProvider != null && lockStateProvider.isLocked();
         }
 
         @JavascriptInterface
@@ -1398,6 +1533,9 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public String connect(String host, int port, String user, String authType, String password, String privateKey) {
+            if (isLocked()) {
+                return errorJson("App is locked");
+            }
             JSONObject res = new JSONObject();
             Session newSession = null;
             try {
@@ -1475,6 +1613,12 @@ public class MainActivity extends AppCompatActivity {
             JSONObject res = new JSONObject();
             ChannelExec channel = null;
             try {
+                if (isLocked()) {
+                    res.put("success", false);
+                    res.put("error", "App is locked");
+                    res.put("exitCode", 1);
+                    return res.toString();
+                }
                 Session activeSession;
                 synchronized (sessionLock) {
                     activeSession = this.session;
@@ -1612,7 +1756,8 @@ public class MainActivity extends AppCompatActivity {
             if (cause instanceof ConnectException || rawMsg.contains("ECONNREFUSED") || rawMsg.contains("Connection refused")) {
                 return "Connection refused: verify SSH server is running and port is open (" + rawMsg + ")";
             }
-            if (cause instanceof SocketTimeoutException || rawMsg.toLowerCase().contains("timeout") || rawMsg.toLowerCase().contains("timed out")) {
+            String lowerMsg = rawMsg.toLowerCase(Locale.ROOT);
+            if (cause instanceof SocketTimeoutException || lowerMsg.contains("timeout") || lowerMsg.contains("timed out")) {
                 return "Connection timed out: server unreachable or blocked by firewall (" + rawMsg + ")";
             }
             if (rawMsg.contains("invalid privatekey") || rawMsg.contains("USERAUTH fail") && "key".equalsIgnoreCase(authType)) {

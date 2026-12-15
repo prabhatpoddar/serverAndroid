@@ -49,21 +49,33 @@ def resolveAppVersion = {
 
 def appVersion = resolveAppVersion()
 
-def releaseStoreFilePath = project.findProperty('RELEASE_STORE_FILE') ?: System.getenv('RELEASE_STORE_FILE')
-def releaseStorePassword = project.findProperty('RELEASE_STORE_PASSWORD') ?: System.getenv('RELEASE_STORE_PASSWORD')
-def releaseKeyAlias = project.findProperty('RELEASE_KEY_ALIAS') ?: System.getenv('RELEASE_KEY_ALIAS')
-def releaseKeyPassword = project.findProperty('RELEASE_KEY_PASSWORD') ?: System.getenv('RELEASE_KEY_PASSWORD')
-def releaseKeystoreFile = releaseStoreFilePath ? file(releaseStoreFilePath) : null
+def keystoreProperties = new Properties()
+def keystorePropertiesFile = rootProject.file('keystore.properties')
+if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
+}
+
+def resolveSigningValue = { String key ->
+    def val = project.findProperty(key) ?: System.getenv(key) ?: keystoreProperties.getProperty(key)
+    return val != null ? val.toString().trim() : ""
+}
+
+def releaseStoreFilePath = resolveSigningValue('RELEASE_STORE_FILE')
+def releaseStorePassword = resolveSigningValue('RELEASE_STORE_PASSWORD')
+def releaseKeyAlias = resolveSigningValue('RELEASE_KEY_ALIAS')
+def releaseKeyPassword = resolveSigningValue('RELEASE_KEY_PASSWORD')
+def releaseKeystoreFile = releaseStoreFilePath ? rootProject.file(releaseStoreFilePath) : null
 def hasReleaseKeystore = releaseKeystoreFile != null && releaseKeystoreFile.exists() && releaseStorePassword && releaseKeyAlias && releaseKeyPassword
+def allowUnsignedRelease = (project.findProperty('allowUnsignedRelease') ?: 'false').toString().toBoolean()
 
 android {
     namespace 'com.spacetotech.serverctl'
-    compileSdk 34
+    compileSdk 35
 
     defaultConfig {
         applicationId "com.spacetotech.serverctl"
         minSdk 24
-        targetSdk 34
+        targetSdk 35
         versionCode appVersion.code
         versionName appVersion.name
 
@@ -74,18 +86,46 @@ android {
         release {
             if (hasReleaseKeystore) {
                 storeFile releaseKeystoreFile
-                storePassword releaseStorePassword.toString()
-                keyAlias releaseKeyAlias.toString()
-                keyPassword releaseKeyPassword.toString()
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
 
     buildTypes {
         release {
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
+            if (hasReleaseKeystore) {
+                signingConfig signingConfigs.release
+            }
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+
+    gradle.taskGraph.whenReady { taskGraph ->
+        boolean buildingReleaseArtifact = taskGraph.allTasks.any { task ->
+            task.project == project && (
+                task.name == 'assembleRelease' ||
+                task.name == 'bundleRelease' ||
+                task.name == 'packageRelease' ||
+                task.name == 'packageReleaseBundle'
+            )
+        }
+        if (buildingReleaseArtifact && !hasReleaseKeystore && !allowUnsignedRelease) {
+            throw new GradleException(
+                "Release signing keystore is not configured. Never distribute debug-signed release APKs, " +
+                "as Google Play Protect and Android security scanners block them.\n" +
+                "Configure keystore.properties (or RELEASE_STORE_FILE / RELEASE_STORE_PASSWORD / " +
+                "RELEASE_KEY_ALIAS / RELEASE_KEY_PASSWORD), or run 'make keystore' to generate one."
+            )
         }
     }
 

@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none';">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>OpsDeck Mobile</title>
   <script>
@@ -1128,6 +1129,61 @@
           <button type="button" class="log-footer-btn" onclick="scrollLogToBottom(true)" title="Jump to bottom">&darr; End</button>
           <div id="logContextActions" class="log-context-actions"></div>
         </div>
+      </footer>
+    </div>
+
+    <!-- Full-Screen File Editor / Viewer -->
+    <div id="fileEditorScreen" class="log-screen-overlay file-screen-overlay" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="fileEditorTitle">
+      <header class="log-screen-header">
+        <button type="button" class="log-back-btn" id="btnCloseFileEditor" onclick="closeFileEditor()" title="Back" aria-label="Back">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
+        <div class="log-header-info">
+          <div class="log-header-title-row">
+            <h2 id="fileEditorTitle" class="log-viewer-title">File</h2>
+            <span id="fileEditorBadge" class="log-type-badge is-file">FILE</span>
+            <span id="fileEditorDirtyBadge" class="file-dirty-badge" style="display: none;">Modified</span>
+          </div>
+          <div id="fileEditorSubtitle" class="log-viewer-subtitle font-mono">/</div>
+        </div>
+        <div class="log-header-actions">
+          <button type="button" class="log-icon-btn" id="btnFileReload" onclick="reloadActiveFileEditor()" title="Reload from server" aria-label="Reload file">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+          <button type="button" class="log-icon-btn" id="btnFileViewLogs" onclick="switchFileEditorToLogs()" title="View as Logs" aria-label="View as Logs">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+          </button>
+          <button type="button" class="log-icon-btn" id="btnFileCopy" onclick="copyActiveFileContent()" title="Copy file contents" aria-label="Copy file contents">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="log-toolbar file-editor-toolbar" id="fileEditorToolbar">
+        <div class="log-view-bar">
+          <span id="fileEditorPathBar" class="log-source-path font-mono" title=""></span>
+          <div class="log-view-toggles">
+            <button type="button" class="log-mini-btn active" id="btnFileWrap" onclick="toggleFileEditorWrap()" title="Toggle word wrap">Wrap</button>
+            <button type="button" class="log-mini-btn" onclick="stepFileEditorFontSize(-1)" title="Decrease font size">A-</button>
+            <button type="button" class="log-mini-btn" onclick="stepFileEditorFontSize(1)" title="Increase font size">A+</button>
+            <button type="button" class="log-mini-btn" id="btnFileOpenFolder" onclick="openFolderFromFileEditor()" title="Browse parent folder">Folder</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="file-editor-viewport-wrap" id="fileEditorViewportWrap">
+        <div id="fileEditorLoadingView" class="file-editor-state-view" style="display: none;">
+          <div class="spinner" style="width:26px; height:26px;"></div>
+          <div class="log-empty-title">Loading file...</div>
+          <div id="fileEditorLoadingPath" class="log-empty-sub font-mono"></div>
+        </div>
+        <textarea id="fileEditorContent" class="file-editor-textarea font-mono is-wrapped" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" style="--file-font-size: 13px; display: none;" oninput="handleFileEditorInput()"></textarea>
+        <div id="fileEditorErrorView" class="file-editor-state-view" style="display: none;"></div>
+      </div>
+
+      <footer class="log-screen-footer file-editor-footer" id="fileEditorFooter">
+        <div id="fileEditorStatusText" class="log-status-text font-mono">Ready</div>
+        <div id="fileEditorFooterActions" class="file-editor-footer-actions"></div>
       </footer>
     </div>
 

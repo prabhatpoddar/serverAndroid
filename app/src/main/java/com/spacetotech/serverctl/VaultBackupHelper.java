@@ -8,6 +8,7 @@ import java.security.GeneralSecurityException;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.Locale;
 import java.util.Map;
 
 import javax.crypto.AEADBadTagException;
@@ -309,7 +310,7 @@ public final class VaultBackupHelper {
         boolean isKeyAuth = "pemKey".equalsIgnoreCase(rawAuth) || "key".equalsIgnoreCase(rawAuth);
         String authType = isKeyAuth ? "key" : "password";
 
-        String color = serverObj.optString("color", "slate").trim().toLowerCase();
+        String color = serverObj.optString("color", "slate").trim().toLowerCase(Locale.ROOT);
         if (color.isEmpty()) color = "slate";
         boolean useSudo = serverObj.optBoolean("useSudo", false);
 
@@ -370,7 +371,7 @@ public final class VaultBackupHelper {
 
         String rawAuth = item.optString("authMethod", item.optString("authType", "password"));
         boolean isKeyAuth = "pemKey".equalsIgnoreCase(rawAuth) || "key".equalsIgnoreCase(rawAuth);
-        String color = item.optString("color", "slate").trim().toLowerCase();
+        String color = item.optString("color", "slate").trim().toLowerCase(Locale.ROOT);
         if (color.isEmpty()) color = "slate";
 
         JSONObject normalized = new JSONObject();

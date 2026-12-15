@@ -3523,6 +3523,107 @@ input:checked + .slider:before { transform: translateX(20px); }
 }
 
 /* ==========================================================================
+   FULL-SCREEN FILE EDITOR / VIEWER
+   ========================================================================== */
+.file-screen-overlay {
+  z-index: 1410;
+}
+.file-dirty-badge {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(245, 158, 11, 0.18);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fcd34d;
+  flex-shrink: 0;
+}
+.file-editor-toolbar {
+  padding: 6px 12px;
+}
+.file-editor-viewport-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: #040710;
+  display: flex;
+  flex-direction: column;
+}
+.file-editor-textarea {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: #e2e8f0;
+  font-size: var(--file-font-size, 13px);
+  line-height: 1.55;
+  padding: 12px 14px 20px;
+  tab-size: 2;
+  white-space: pre;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.file-editor-textarea.is-wrapped {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: hidden;
+}
+.file-editor-state-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 28px 20px;
+  gap: 10px;
+  overflow-y: auto;
+}
+.file-editor-error-card {
+  width: 100%;
+  max-width: 460px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  text-align: left;
+}
+.file-editor-error-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.file-editor-error-msg {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.file-editor-footer {
+  gap: 10px;
+}
+.file-editor-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.file-editor-footer-actions .btn {
+  padding: 7px 13px;
+  font-size: 12px;
+  min-height: 32px;
+}
+
+/* ==========================================================================
    MORE HUB & FEATURE SUB-VIEWS
    ========================================================================== */
 .more-section-label {
@@ -4125,7 +4226,8 @@ input:checked + .slider:before { transform: translateX(20px); }
 
 :root[data-theme="dark"] .terminal-container,
 :root[data-theme="dark"] .log-screen-overlay,
-:root[data-theme="dark"] .log-viewport-wrap {
+:root[data-theme="dark"] .log-viewport-wrap,
+:root[data-theme="dark"] .file-editor-viewport-wrap {
   background: #000000;
 }
 
@@ -4658,8 +4760,17 @@ input:checked + .slider:before { transform: translateX(20px); }
 
 /* Full-Screen Log Viewer */
 :root[data-theme="light"] .log-screen-overlay,
-:root[data-theme="light"] .log-viewport-wrap {
+:root[data-theme="light"] .log-viewport-wrap,
+:root[data-theme="light"] .file-editor-viewport-wrap {
   background: #ffffff;
+}
+:root[data-theme="light"] .file-editor-textarea {
+  color: #0f172a;
+}
+:root[data-theme="light"] .file-dirty-badge {
+  background: rgba(217, 119, 6, 0.12);
+  border-color: rgba(217, 119, 6, 0.35);
+  color: #b45309;
 }
 :root[data-theme="light"] .log-screen-header,
 :root[data-theme="light"] .log-screen-footer {

@@ -47,6 +47,20 @@ public class SSHBridgeTest {
     }
 
     @Test
+    public void refusesOperationsWhileAppIsLocked() throws Exception {
+        MainActivity.SSHBridge lockedBridge = new MainActivity.SSHBridge(null, () -> true);
+
+        JSONObject connectRes = new JSONObject(lockedBridge.connect("127.0.0.1", 22, "root", "password", "secret", ""));
+        assertFalse(connectRes.getBoolean("success"));
+        assertEquals("App is locked", connectRes.getString("error"));
+
+        JSONObject execRes = new JSONObject(lockedBridge.execCommand("uname -a"));
+        assertFalse(execRes.getBoolean("success"));
+        assertEquals("App is locked", execRes.getString("error"));
+        assertEquals(1, execRes.getInt("exitCode"));
+    }
+
+    @Test
     public void normalizePrivateKeyNormalizesLineEndings() {
         String raw = "\r\n  -----BEGIN OPENSSH PRIVATE KEY-----\r\nabc\r\n-----END OPENSSH PRIVATE KEY-----  \r\n";
         String normalized = MainActivity.SSHBridge.normalizePrivateKey(raw);
