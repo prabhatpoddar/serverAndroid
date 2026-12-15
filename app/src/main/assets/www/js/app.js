@@ -1507,6 +1507,7 @@ async function executeConnection(serverProfile) {
 
   await loadRealServerData();
   startPolling();
+  loadAiChatHistoryFromServer();
 }
 
 function updateConnectedUIState(serverProfile) {
@@ -1574,6 +1575,9 @@ function updateConnectedUIState(serverProfile) {
       dot.classList.remove('is-live');
     }
     renderDisconnectedSavedList();
+  }
+  if (typeof updateAiChatHeaderInfo === 'function') {
+    updateAiChatHeaderInfo();
   }
 }
 
@@ -8297,20 +8301,28 @@ const AI_CHAT_PROVIDERS = {
   }
 };
 
+const AI_CHAT_LOCAL_STORAGE_KEY = 'ops_ai_chat_local_history_v1';
+const AI_CHAT_MAX_STORED_CONVS = 20;
+const AI_CHAT_MAX_STORED_MSGS = 60;
+
 const aiChatState = {
   config: {
     activeProvider: 'gemini',
     activeModel: 'gemini-2.5-flash',
+    executionMode: 'read_only',
     hasActiveKey: false,
+    activePricing: { inputPer1M: 0.30, outputPer1M: 2.50 },
     providers: {
-      gemini: { id: 'gemini', label: 'Gemini (Google)', model: 'gemini-2.5-flash', defaultModel: 'gemini-2.5-flash', hasKey: false, maskedKey: '' },
-      openai: { id: 'openai', label: 'ChatGPT (OpenAI)', model: 'gpt-4o-mini', defaultModel: 'gpt-4o-mini', hasKey: false, maskedKey: '' },
-      claude: { id: 'claude', label: 'Claude (Anthropic)', model: 'claude-sonnet-4-20250514', defaultModel: 'claude-sonnet-4-20250514', hasKey: false, maskedKey: '' }
+      gemini: { id: 'gemini', label: 'Gemini (Google)', model: 'gemini-2.5-flash', defaultModel: 'gemini-2.5-flash', hasKey: false, maskedKey: '', inputPer1M: 0.30, outputPer1M: 2.50 },
+      openai: { id: 'openai', label: 'ChatGPT (OpenAI)', model: 'gpt-4o-mini', defaultModel: 'gpt-4o-mini', hasKey: false, maskedKey: '', inputPer1M: 0.15, outputPer1M: 0.60 },
+      claude: { id: 'claude', label: 'Claude (Anthropic)', model: 'claude-sonnet-4-20250514', defaultModel: 'claude-sonnet-4-20250514', hasKey: false, maskedKey: '', inputPer1M: 3.00, outputPer1M: 15.00 }
     }
   },
-  conversations: {},
+  userStores: {},
   isSending: false,
-  isRefreshingContext: false
+  isRefreshingContext: false,
+  isLoadingHistory: false,
+  isSyncingLogs: false
 };
 
 const _pendingAiChatRequests = new Map();
@@ -8335,12 +8347,13 @@ function callAiChatAsync(methodName, ...args) {
       return;
     }
     const reqId = `aichat_${Date.now()}_${++_aiChatReqSeq}`;
+    const timeoutMs = (methodName === 'askAsync' || methodName === 'askWithModeAsync') ? 180000 : 60000;
     const timer = setTimeout(() => {
       if (_pendingAiChatRequests.has(reqId)) {
         _pendingAiChatRequests.delete(reqId);
         resolve({ success: false, error: 'AI request timed out. Please try again.' });
       }
-    }, 60000);
+    }, timeoutMs);
     _pendingAiChatRequests.set(reqId, { resolve, timer });
     try {
       window.AndroidAiChat[methodName](reqId, ...args);
@@ -8356,6 +8369,190 @@ function getAiProviderMeta(providerId) {
   return AI_CHAT_PROVIDERS[providerId] || AI_CHAT_PROVIDERS.gemini;
 }
 
+function getActiveAiMode() {
+  const raw = aiChatState.config && aiChatState.config.executionMode;
+  return raw === 'executable' ? 'executable' : 'read_only';
+}
+
+function sanitizeAiLogUsername(rawUser) {
+  const cleaned = String(rawUser || '').trim().replace(/[^a-zA-Z0-9._-]/g, '_');
+  return cleaned || 'user';
+}
+
+function getActiveAiChatUsername() {
+  if (appState.isConnected && appState.activeServer && appState.activeServer.user) {
+    return sanitizeAiLogUsername(appState.activeServer.user);
+  }
+  return 'local';
+}
+
+function getActiveAiUserLogPaths(username = getActiveAiChatUsername()) {
+  const safeUser = sanitizeAiLogUsername(username);
+  const dir = `$HOME/.serverctl/ai-chat-logs/${safeUser}`;
+  const displayDir = `~/.serverctl/ai-chat-logs/${safeUser}`;
+  return {
+    safeUser,
+    dir,
+    displayDir,
+    historyPath: `${dir}/history.json`,
+    displayHistoryPath: `${displayDir}/history.json`,
+    logPath: `${dir}/chat.log`,
+    displayLogPath: `${displayDir}/chat.log`
+  };
+}
+
+function formatAiTokenCount(n) {
+  const val = Math.max(0, Math.round(Number(n) || 0));
+  return val.toLocaleString('en-US');
+}
+
+function formatAiCompactTokens(n) {
+  const val = Math.max(0, Math.round(Number(n) || 0));
+  if (val >= 1000000) return `${(val / 1000000).toFixed(2)}M`;
+  if (val >= 1000) return `${(val / 1000).toFixed(1)}k`;
+  return String(val);
+}
+
+function formatAiCostUsd(usd) {
+  const val = Number(usd);
+  if (!Number.isFinite(val) || val <= 0) return '$0.0000';
+  if (val >= 1) return `$${val.toFixed(2)}`;
+  if (val >= 0.01) return `$${val.toFixed(3)}`;
+  if (val >= 0.0001) return `$${val.toFixed(4)}`;
+  return `$${val.toFixed(5)}`;
+}
+
+function estimateAiTokensLocal(text) {
+  const s = String(text || '');
+  if (!s) return 0;
+  return Math.ceil(s.length / 4);
+}
+
+function createEmptyAiConversation(title = 'New Chat') {
+  const now = Date.now();
+  return {
+    id: `conv_${now}_${Math.random().toString(36).slice(2, 6)}`,
+    title,
+    createdAt: now,
+    updatedAt: now,
+    totalInputTokens: 0,
+    totalOutputTokens: 0,
+    totalTokens: 0,
+    totalCostUsd: 0,
+    messages: []
+  };
+}
+
+function getActiveAiChatServerKey() {
+  if (!appState.isConnected || !appState.activeServer) return '__disconnected__';
+  const s = appState.activeServer;
+  return s.id || `${s.user || 'user'}@${s.host || 'host'}:${s.port || 22}`;
+}
+
+function getActiveAiUserStore() {
+  const serverKey = getActiveAiChatServerKey();
+  const username = getActiveAiChatUsername();
+  const storeKey = `${serverKey}::${username}`;
+  if (!aiChatState.userStores[storeKey]) {
+    const firstConv = createEmptyAiConversation();
+    aiChatState.userStores[storeKey] = {
+      storeKey,
+      serverKey,
+      username,
+      loadedFromServer: false,
+      syncStatus: appState.isConnected ? 'pending' : 'local',
+      syncError: '',
+      conversations: [firstConv],
+      activeConversationId: firstConv.id,
+      archivedTotals: {
+        totalChats: 0,
+        totalInputTokens: 0,
+        totalOutputTokens: 0,
+        totalTokens: 0,
+        totalCostUsd: 0
+      },
+      totals: {
+        totalChats: 0,
+        totalInputTokens: 0,
+        totalOutputTokens: 0,
+        totalTokens: 0,
+        totalCostUsd: 0
+      }
+    };
+    if (serverKey === '__disconnected__') {
+      hydrateLocalAiStore(aiChatState.userStores[storeKey]);
+    }
+  }
+  return aiChatState.userStores[storeKey];
+}
+
+function getActiveAiConversationObj() {
+  const store = getActiveAiUserStore();
+  let conv = store.conversations.find(c => c.id === store.activeConversationId);
+  if (!conv) {
+    if (store.conversations.length > 0) {
+      conv = store.conversations[0];
+    } else {
+      conv = createEmptyAiConversation();
+      store.conversations.push(conv);
+    }
+    store.activeConversationId = conv.id;
+  }
+  return conv;
+}
+
+function getActiveAiConversation() {
+  return getActiveAiConversationObj().messages;
+}
+
+function recalculateAiConversationTotals(conv) {
+  let inTok = 0;
+  let outTok = 0;
+  let totalTok = 0;
+  let cost = 0;
+  let turns = 0;
+  (conv.messages || []).forEach(m => {
+    if (m && m.role === 'assistant' && !m.isError && m.usage) {
+      turns++;
+      inTok += Number(m.usage.inputTokens || 0);
+      outTok += Number(m.usage.outputTokens || 0);
+      totalTok += Number(m.usage.totalTokens || ((m.usage.inputTokens || 0) + (m.usage.outputTokens || 0)));
+      cost += Number(m.usage.approxCostUsd || 0);
+    }
+  });
+  conv.totalInputTokens = inTok;
+  conv.totalOutputTokens = outTok;
+  conv.totalTokens = totalTok;
+  conv.totalCostUsd = cost;
+  conv.turnCount = turns;
+  return conv;
+}
+
+function recalculateAiUserStoreTotals(store) {
+  const arch = store.archivedTotals || { totalChats: 0, totalInputTokens: 0, totalOutputTokens: 0, totalTokens: 0, totalCostUsd: 0 };
+  let chats = Number(arch.totalChats || 0);
+  let inTok = Number(arch.totalInputTokens || 0);
+  let outTok = Number(arch.totalOutputTokens || 0);
+  let totalTok = Number(arch.totalTokens || 0);
+  let cost = Number(arch.totalCostUsd || 0);
+  (store.conversations || []).forEach(c => {
+    recalculateAiConversationTotals(c);
+    chats += Number(c.turnCount || 0);
+    inTok += Number(c.totalInputTokens || 0);
+    outTok += Number(c.totalOutputTokens || 0);
+    totalTok += Number(c.totalTokens || 0);
+    cost += Number(c.totalCostUsd || 0);
+  });
+  store.totals = {
+    totalChats: chats,
+    totalInputTokens: inTok,
+    totalOutputTokens: outTok,
+    totalTokens: totalTok,
+    totalCostUsd: cost
+  };
+  return store.totals;
+}
+
 function loadAiChatConfig() {
   if (window.AndroidAiChat && typeof window.AndroidAiChat.getConfigJson === 'function') {
     try {
@@ -8368,11 +8565,14 @@ function loadAiChatConfig() {
   renderAiChatSettings();
   updateAiChatHubBadge();
   updateAiChatHeaderInfo();
+  updateAiChatModeUI();
+  updateAiChatStatsBar();
 }
 
 function updateAiChatHubBadge() {
   const cfg = aiChatState.config || {};
   const meta = getAiProviderMeta(cfg.activeProvider);
+  const modeLabel = getActiveAiMode() === 'executable' ? 'Executable' : 'Read-only Q&A';
   const badgeEl = document.getElementById('moreBadgeAiChat');
   const subEl = document.getElementById('moreAiChatSubtitle');
   if (badgeEl) {
@@ -8380,7 +8580,7 @@ function updateAiChatHubBadge() {
   }
   if (subEl) {
     const subText = cfg.hasActiveKey
-      ? `${meta.label} · ${cfg.activeModel} · Read-only Q&A`
+      ? `${meta.label} · ${cfg.activeModel} · ${modeLabel}`
       : 'Configure your Gemini, ChatGPT, or Claude key in Settings';
     setElTextIfChanged(subEl, subText);
   }
@@ -8391,12 +8591,22 @@ function renderAiChatSettings() {
   const activeId = AI_CHAT_PROVIDERS[cfg.activeProvider] ? cfg.activeProvider : 'gemini';
   const meta = getAiProviderMeta(activeId);
   const provCfg = (cfg.providers && cfg.providers[activeId]) || { model: meta.models[0].id, hasKey: false, maskedKey: '' };
+  const activeMode = getActiveAiMode();
 
   const badge = document.getElementById('aiChatConfigBadge');
   if (badge) {
     badge.className = `badge ${provCfg.hasKey ? 'badge-online' : 'badge-muted'}`;
     badge.textContent = provCfg.hasKey ? `${meta.label} Ready` : 'Key Required';
   }
+
+  ['read_only', 'executable'].forEach(modeId => {
+    const mBtn = document.getElementById(`aiModeBtn-${modeId}`);
+    if (mBtn) {
+      const isActive = modeId === activeMode;
+      mBtn.classList.toggle('active', isActive);
+      mBtn.setAttribute('aria-checked', isActive ? 'true' : 'false');
+    }
+  });
 
   Object.keys(AI_CHAT_PROVIDERS).forEach(pid => {
     const btn = document.getElementById(`aiProviderBtn-${pid}`);
@@ -8455,6 +8665,88 @@ function renderAiChatSettings() {
   }
 }
 
+function selectAiChatMode(mode) {
+  const norm = mode === 'executable' ? 'executable' : 'read_only';
+  if (window.AndroidAiChat && typeof window.AndroidAiChat.saveConfigJson === 'function') {
+    try {
+      const parsed = JSON.parse(window.AndroidAiChat.saveConfigJson(JSON.stringify({ executionMode: norm })) || '{}');
+      if (parsed && parsed.success && parsed.providers) {
+        aiChatState.config = parsed;
+      } else {
+        aiChatState.config.executionMode = norm;
+      }
+    } catch (_) {
+      aiChatState.config.executionMode = norm;
+    }
+  } else {
+    aiChatState.config.executionMode = norm;
+  }
+  renderAiChatSettings();
+  updateAiChatHubBadge();
+  updateAiChatModeUI();
+  updateAiChatStatsBar();
+}
+
+function toggleAiChatMode() {
+  const current = getActiveAiMode();
+  if (current === 'executable') {
+    selectAiChatMode('read_only');
+    if (document.getElementById('aiChatScreen')?.style.display === 'flex') {
+      renderAiChatMessages();
+    }
+    showToast('Switched to Read-Only mode (no commands)', 'info');
+    return;
+  }
+
+  const user = getActiveAiChatUsername();
+  const host = (appState.isConnected && appState.activeServer)
+    ? (appState.activeServer.name || appState.activeServer.host)
+    : 'the connected server';
+
+  showConfirmModal({
+    title: 'Enable Executable Mode?',
+    message: `In Executable mode, the AI can execute ANY shell commands on ${host} as user "${user}" via SSH. Switch to Executable mode?`,
+    confirmText: 'Enable Executable',
+    onConfirm: () => {
+      selectAiChatMode('executable');
+      if (document.getElementById('aiChatScreen')?.style.display === 'flex') {
+        renderAiChatMessages();
+      }
+      showToast('Executable mode enabled — AI can run server commands', 'warning');
+    }
+  });
+}
+
+function updateAiChatModeUI() {
+  const isExec = getActiveAiMode() === 'executable';
+  const badgeEl = document.getElementById('aiChatModeBadge');
+  const toggleBtn = document.getElementById('aiChatModeToggleBtn');
+  const toggleIcon = document.getElementById('aiChatModeToggleIcon');
+  const toggleText = document.getElementById('aiChatModeToggleText');
+  const input = document.getElementById('aiChatInput');
+
+  if (badgeEl) {
+    badgeEl.textContent = isExec ? 'EXECUTABLE' : 'READ-ONLY';
+    badgeEl.className = `log-type-badge ai-mode-badge-btn ${isExec ? 'ai-executable-badge' : 'ai-readonly-badge'}`;
+  }
+  if (toggleBtn) {
+    toggleBtn.classList.toggle('is-executable', isExec);
+  }
+  if (toggleIcon) {
+    toggleIcon.innerHTML = isExec
+      ? '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>'
+      : '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
+  }
+  if (toggleText) {
+    toggleText.textContent = isExec ? 'Executable (Run Cmds)' : 'Read-Only';
+  }
+  if (input) {
+    input.placeholder = isExec
+      ? 'Ask AI or tell it what command/task to execute on this server...'
+      : 'Ask a read-only question about this server...';
+  }
+}
+
 function selectAiChatProvider(providerId) {
   if (!AI_CHAT_PROVIDERS[providerId]) return;
   const keyInput = document.getElementById('cfgAiApiKeyInput');
@@ -8477,6 +8769,8 @@ function selectAiChatProvider(providerId) {
   renderAiChatSettings();
   updateAiChatHubBadge();
   updateAiChatHeaderInfo();
+  updateAiChatModeUI();
+  updateAiChatStatsBar();
 }
 
 function handleAiModelSelectChange() {
@@ -8617,18 +8911,300 @@ function clearAiChatSettingsKey() {
   });
 }
 
-function getActiveAiChatServerKey() {
-  if (!appState.isConnected || !appState.activeServer) return '__disconnected__';
-  const s = appState.activeServer;
-  return s.id || `${s.user || 'user'}@${s.host || 'host'}:${s.port || 22}`;
+function saveLocalAiStore(store) {
+  try {
+    const payload = serializeAiStoreForStorage(store);
+    localStorage.setItem(AI_CHAT_LOCAL_STORAGE_KEY, JSON.stringify(payload));
+  } catch (_) {}
 }
 
-function getActiveAiConversation() {
-  const key = getActiveAiChatServerKey();
-  if (!Array.isArray(aiChatState.conversations[key])) {
-    aiChatState.conversations[key] = [];
+function hydrateLocalAiStore(store) {
+  try {
+    const raw = localStorage.getItem(AI_CHAT_LOCAL_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    applyParsedAiHistoryToStore(store, parsed);
+  } catch (_) {}
+}
+
+function serializeAiStoreForStorage(store) {
+  recalculateAiUserStoreTotals(store);
+  const convs = (store.conversations || []).slice(-AI_CHAT_MAX_STORED_CONVS).map(c => {
+    const trimmedMsgs = (c.messages || []).slice(-AI_CHAT_MAX_STORED_MSGS).map(m => {
+      const copy = {
+        role: m.role,
+        content: String(m.content || ''),
+        ts: m.ts || Date.now()
+      };
+      if (m.isError) copy.isError = true;
+      if (m.mode) copy.mode = m.mode;
+      if (m.providerLabel) copy.providerLabel = m.providerLabel;
+      if (m.model) copy.model = m.model;
+      if (Array.isArray(m.followUps) && m.followUps.length) copy.followUps = m.followUps.slice(0, 3);
+      if (m.usage) copy.usage = m.usage;
+      if (Array.isArray(m.executedCommands) && m.executedCommands.length) {
+        copy.executedCommands = m.executedCommands.slice(0, 10).map(ec => ({
+          command: ec.command || '',
+          exitCode: Number.isFinite(Number(ec.exitCode)) ? Number(ec.exitCode) : 0,
+          success: !!ec.success,
+          durationMs: Number(ec.durationMs || 0),
+          stdout: String(ec.stdout || '').slice(0, 1500),
+          stderr: String(ec.stderr || '').slice(0, 1500),
+          error: ec.error ? String(ec.error).slice(0, 500) : ''
+        }));
+      }
+      return copy;
+    });
+    return {
+      id: c.id,
+      title: c.title || 'New Chat',
+      createdAt: c.createdAt || Date.now(),
+      updatedAt: c.updatedAt || Date.now(),
+      totalInputTokens: Number(c.totalInputTokens || 0),
+      totalOutputTokens: Number(c.totalOutputTokens || 0),
+      totalTokens: Number(c.totalTokens || 0),
+      totalCostUsd: Number(c.totalCostUsd || 0),
+      messages: trimmedMsgs
+    };
+  });
+
+  return {
+    version: 1,
+    username: store.username,
+    serverHost: (appState.isConnected && appState.activeServer) ? (appState.activeServer.host || '') : 'local',
+    serverName: (appState.isConnected && appState.activeServer) ? (appState.activeServer.name || appState.activeServer.host || '') : 'Local',
+    updatedAt: Date.now(),
+    activeConversationId: store.activeConversationId,
+    archivedTotals: store.archivedTotals || { totalChats: 0, totalInputTokens: 0, totalOutputTokens: 0, totalTokens: 0, totalCostUsd: 0 },
+    totals: store.totals,
+    conversations: convs
+  };
+}
+
+function applyParsedAiHistoryToStore(store, parsed) {
+  if (!parsed || typeof parsed !== 'object') return false;
+  if (parsed.archivedTotals && typeof parsed.archivedTotals === 'object') {
+    store.archivedTotals = {
+      totalChats: Number(parsed.archivedTotals.totalChats || 0),
+      totalInputTokens: Number(parsed.archivedTotals.totalInputTokens || 0),
+      totalOutputTokens: Number(parsed.archivedTotals.totalOutputTokens || 0),
+      totalTokens: Number(parsed.archivedTotals.totalTokens || 0),
+      totalCostUsd: Number(parsed.archivedTotals.totalCostUsd || 0)
+    };
   }
-  return aiChatState.conversations[key];
+  if (Array.isArray(parsed.conversations) && parsed.conversations.length > 0) {
+    store.conversations = parsed.conversations.map(c => {
+      const conv = {
+        id: c.id || `conv_${Date.now()}`,
+        title: c.title || 'Saved Chat',
+        createdAt: Number(c.createdAt || Date.now()),
+        updatedAt: Number(c.updatedAt || Date.now()),
+        totalInputTokens: Number(c.totalInputTokens || 0),
+        totalOutputTokens: Number(c.totalOutputTokens || 0),
+        totalTokens: Number(c.totalTokens || 0),
+        totalCostUsd: Number(c.totalCostUsd || 0),
+        messages: Array.isArray(c.messages) ? c.messages : []
+      };
+      return recalculateAiConversationTotals(conv);
+    });
+    if (parsed.activeConversationId && store.conversations.some(c => c.id === parsed.activeConversationId)) {
+      store.activeConversationId = parsed.activeConversationId;
+    } else {
+      store.activeConversationId = store.conversations[store.conversations.length - 1].id;
+    }
+  }
+  recalculateAiUserStoreTotals(store);
+  return true;
+}
+
+function makeSafeAiHeredocMarker(content, prefix = '__SRVCTL_AI_EOF_') {
+  let marker = `${prefix}${Date.now()}_${Math.random().toString(36).slice(2, 8)}__`;
+  const text = String(content || '');
+  while (text.includes(marker)) {
+    marker += '_X';
+  }
+  return marker;
+}
+
+function buildAiTurnLogBlock(store, conv, userText, assistantMsg) {
+  const tsIso = new Date(assistantMsg.ts || Date.now()).toISOString();
+  const srvHost = (appState.isConnected && appState.activeServer) ? (appState.activeServer.host || 'unknown') : 'local';
+  const u = assistantMsg.usage || {};
+  const modeStr = assistantMsg.mode === 'executable' ? 'executable' : 'read_only';
+  const exactTag = u.estimated ? 'estimated' : 'exact';
+  const lines = [
+    '========================================================================',
+    `[${tsIso}] USER=${store.username} HOST=${srvHost} CONV=${conv.id}`,
+    `PROVIDER=${assistantMsg.providerLabel || ''} MODEL=${assistantMsg.model || ''} MODE=${modeStr}`,
+    `TOKENS: input=${Number(u.inputTokens || 0)} output=${Number(u.outputTokens || 0)} total=${Number(u.totalTokens || 0)} (${exactTag})`,
+    `COST: chat=${formatAiCostUsd(u.approxCostUsd || 0)} | conv_total=${formatAiCostUsd(conv.totalCostUsd || 0)} | user_total=${formatAiCostUsd(store.totals.totalCostUsd || 0)}`,
+    'PROMPT:',
+    String(userText || '').trim()
+  ];
+  const cmds = Array.isArray(assistantMsg.executedCommands) ? assistantMsg.executedCommands : [];
+  if (cmds.length > 0) {
+    lines.push(`COMMANDS_EXECUTED (${cmds.length}):`);
+    cmds.forEach(c => {
+      lines.push(`$ ${c.command || ''}  [exit=${c.exitCode}, ${c.durationMs || 0}ms]`);
+      const out = [c.stdout, c.stderr, c.error].filter(Boolean).join('\n').trim();
+      if (out) {
+        lines.push(out.slice(0, 1200));
+      }
+    });
+  }
+  lines.push('REPLY:');
+  lines.push(String(assistantMsg.content || '').trim());
+  lines.push('========================================================================');
+  return lines.join('\n');
+}
+
+async function loadAiChatHistoryFromServer(options = {}) {
+  if (!appState.isConnected || !appState.activeServer) return false;
+  const store = getActiveAiUserStore();
+  if (store.loadedFromServer && !options.force) return true;
+
+  const paths = getActiveAiUserLogPaths(store.username);
+  store.syncStatus = 'syncing';
+  updateAiChatStatsBar();
+
+  try {
+    const cmd = `if [ -f ${paths.historyPath} ]; then cat ${paths.historyPath}; fi`;
+    const res = await runSSHCommand(cmd, { skipSudo: true });
+    if (res && res.exitCode === 0) {
+      const raw = String(res.stdout || '').trim();
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          // Preserve any messages typed before history finished loading if store was empty
+          const currentConv = getActiveAiConversationObj();
+          const hadLocalMsgs = store.conversations.length === 1 && currentConv.messages.length === 0;
+          if (hadLocalMsgs || options.force) {
+            applyParsedAiHistoryToStore(store, parsed);
+          }
+        } catch (_) {}
+      }
+      store.loadedFromServer = true;
+      store.syncStatus = 'synced';
+      store.syncError = '';
+      if (document.getElementById('aiChatScreen')?.style.display === 'flex') {
+        renderAiChatMessages();
+      }
+      updateAiChatStatsBar();
+      return true;
+    }
+    store.syncStatus = 'error';
+    store.syncError = (res && (res.stderr || res.error)) || 'Unable to read server chat log';
+  } catch (e) {
+    store.syncStatus = 'error';
+    store.syncError = e.message || String(e);
+  }
+  updateAiChatStatsBar();
+  return false;
+}
+
+async function saveAiChatToServer(store, turnLogBlock = null) {
+  if (!store) return;
+  recalculateAiUserStoreTotals(store);
+
+  if (!appState.isConnected || !appState.activeServer) {
+    store.syncStatus = 'local';
+    saveLocalAiStore(store);
+    updateAiChatStatsBar();
+    return;
+  }
+
+  const paths = getActiveAiUserLogPaths(store.username);
+  const payloadJson = JSON.stringify(serializeAiStoreForStorage(store), null, 2);
+  const histMarker = makeSafeAiHeredocMarker(payloadJson, '__SRVCTL_HIST_EOF_');
+
+  let cmd = `mkdir -p ${paths.dir} && cat << '${histMarker}' > ${paths.historyPath}.tmp\n${payloadJson}\n${histMarker}\nmv ${paths.historyPath}.tmp ${paths.historyPath}`;
+  if (turnLogBlock) {
+    const logMarker = makeSafeAiHeredocMarker(turnLogBlock, '__SRVCTL_LOG_EOF_');
+    cmd += ` && cat << '${logMarker}' >> ${paths.logPath}\n${turnLogBlock}\n${logMarker}`;
+  }
+
+  aiChatState.isSyncingLogs = true;
+  store.syncStatus = 'syncing';
+  updateAiChatStatsBar();
+
+  try {
+    const res = await runSSHCommand(cmd, { skipSudo: true });
+    if (res && res.exitCode === 0) {
+      store.loadedFromServer = true;
+      store.syncStatus = 'synced';
+      store.syncError = '';
+    } else {
+      store.syncStatus = 'error';
+      store.syncError = (res && (res.stderr || res.error)) || `SSH exit ${res ? res.exitCode : 1}`;
+    }
+  } catch (e) {
+    store.syncStatus = 'error';
+    store.syncError = e.message || String(e);
+  } finally {
+    aiChatState.isSyncingLogs = false;
+    updateAiChatStatsBar();
+  }
+}
+
+function estimateCurrentAiContextTokens() {
+  const conv = getActiveAiConversation();
+  const draft = (document.getElementById('aiChatInput')?.value || '').trim();
+  const isExec = getActiveAiMode() === 'executable';
+  let tokens = 480; // base system prompt instructions
+  if (appState.isConnected && appState.activeServer) {
+    tokens += estimateAiTokensLocal(buildAiServerContext());
+  } else {
+    tokens += 40;
+  }
+  if (isExec) {
+    tokens += 120; // tool schema overhead
+  }
+  conv.filter(m => !m.isError).slice(-20).forEach(m => {
+    tokens += estimateAiTokensLocal(m.content) + 4;
+  });
+  if (draft) {
+    tokens += estimateAiTokensLocal(draft) + 4;
+  }
+  return tokens;
+}
+
+function updateAiChatStatsBar() {
+  const store = getActiveAiUserStore();
+  const conv = getActiveAiConversationObj();
+  recalculateAiUserStoreTotals(store);
+
+  const ctxTokens = estimateCurrentAiContextTokens();
+  const ctxEl = document.getElementById('aiChatCtxTokensPill');
+  const convEl = document.getElementById('aiChatConvCostPill');
+  const totalEl = document.getElementById('aiChatUserTotalCostPill');
+  const logEl = document.getElementById('aiChatLogSyncPill');
+
+  if (ctxEl) {
+    ctxEl.textContent = `Ctx: ~${formatAiCompactTokens(ctxTokens)} tok`;
+  }
+  if (convEl) {
+    const cTok = formatAiCompactTokens(conv.totalTokens || 0);
+    convEl.textContent = `Conv: ${formatAiCostUsd(conv.totalCostUsd || 0)} (${cTok})`;
+  }
+  if (totalEl) {
+    totalEl.textContent = `User Total: ${formatAiCostUsd(store.totals.totalCostUsd || 0)}`;
+  }
+  if (logEl) {
+    logEl.classList.remove('is-synced', 'is-error');
+    if (!appState.isConnected) {
+      logEl.textContent = 'Log: local';
+    } else if (store.syncStatus === 'syncing') {
+      logEl.textContent = `Log: syncing (${store.username})...`;
+    } else if (store.syncStatus === 'error') {
+      logEl.textContent = `Log: error`;
+      logEl.classList.add('is-error');
+    } else if (store.syncStatus === 'synced') {
+      logEl.textContent = `Log: ${store.username}`;
+      logEl.classList.add('is-synced');
+    } else {
+      logEl.textContent = `Log: ${store.username}`;
+    }
+  }
 }
 
 function updateAiChatHeaderInfo() {
@@ -8640,8 +9216,9 @@ function updateAiChatHeaderInfo() {
   const srvName = (appState.isConnected && appState.activeServer)
     ? (appState.activeServer.name || appState.activeServer.host)
     : 'No server connected';
+  const userStr = appState.isConnected ? ` · ${getActiveAiChatUsername()}` : '';
   if (subEl) {
-    subEl.textContent = `${meta.label} · ${cfg.activeModel || meta.models[0].id}`;
+    subEl.textContent = `${meta.label} · ${cfg.activeModel || meta.models[0].id}${userStr}`;
   }
   if (ctxEl) {
     if (appState.isConnected && appState.activeServer) {
@@ -8651,9 +9228,11 @@ function updateAiChatHeaderInfo() {
       const parts = [srvName, cpuStr, ramStr].filter(Boolean);
       ctxEl.textContent = `Context: ${parts.join(' · ')}`;
     } else {
-      ctxEl.textContent = 'No server connected · General server Q&A';
+      ctxEl.textContent = 'No server connected · Local Q&A';
     }
   }
+  updateAiChatModeUI();
+  updateAiChatStatsBar();
 }
 
 function openAiChatScreen() {
@@ -8666,9 +9245,12 @@ function openAiChatScreen() {
   renderAiChatQuickChips();
   renderAiChatMessages();
 
-  const isDashStale = !appState.lastDashboardFetch || (Date.now() - appState.lastDashboardFetch > 10000);
-  if (appState.isConnected && (isDashStale || !appState.processesLoaded || !appState.tunnelsLoaded || (appState.nginx && !appState.nginx.loaded))) {
-    refreshAiServerSnapshot({ silent: true });
+  if (appState.isConnected) {
+    loadAiChatHistoryFromServer();
+    const isDashStale = !appState.lastDashboardFetch || (Date.now() - appState.lastDashboardFetch > 10000);
+    if (isDashStale || !appState.processesLoaded || !appState.tunnelsLoaded || (appState.nginx && !appState.nginx.loaded)) {
+      refreshAiServerSnapshot({ silent: true });
+    }
   }
 
   setTimeout(() => {
@@ -8725,7 +9307,7 @@ async function refreshAiServerSnapshot(options = {}) {
     updateAiChatHeaderInfo();
     renderAiChatQuickChips();
     if (!options.silent) {
-      showToast('Read-only server snapshot refreshed', 'success');
+      showToast('Server snapshot refreshed', 'success');
     }
   } finally {
     aiChatState.isRefreshingContext = false;
@@ -8903,10 +9485,224 @@ function buildAiServerContext() {
   return lines.join('\n');
 }
 
-function clearAiChatMessages() {
-  const key = getActiveAiChatServerKey();
-  aiChatState.conversations[key] = [];
+function startNewAiChatConversation() {
+  const store = getActiveAiUserStore();
+  const currentConv = getActiveAiConversationObj();
+  if ((currentConv.messages || []).length === 0) {
+    showToast('Already in a fresh conversation', 'info');
+    return;
+  }
+  const nextConv = createEmptyAiConversation();
+  store.conversations.push(nextConv);
+  if (store.conversations.length > AI_CHAT_MAX_STORED_CONVS) {
+    const removed = store.conversations.shift();
+    if (removed) {
+      recalculateAiConversationTotals(removed);
+      store.archivedTotals = store.archivedTotals || { totalChats: 0, totalInputTokens: 0, totalOutputTokens: 0, totalTokens: 0, totalCostUsd: 0 };
+      store.archivedTotals.totalChats += Number(removed.turnCount || 0);
+      store.archivedTotals.totalInputTokens += Number(removed.totalInputTokens || 0);
+      store.archivedTotals.totalOutputTokens += Number(removed.totalOutputTokens || 0);
+      store.archivedTotals.totalTokens += Number(removed.totalTokens || 0);
+      store.archivedTotals.totalCostUsd += Number(removed.totalCostUsd || 0);
+    }
+  }
+  store.activeConversationId = nextConv.id;
+  recalculateAiUserStoreTotals(store);
   renderAiChatMessages();
+  updateAiChatStatsBar();
+  saveAiChatToServer(store);
+  showToast('Started new conversation (previous chat kept in server logs)', 'success');
+}
+
+function clearAiChatMessages() {
+  startNewAiChatConversation();
+}
+
+function switchAiConversation(convId) {
+  const store = getActiveAiUserStore();
+  const target = store.conversations.find(c => c.id === convId);
+  if (!target) return;
+  store.activeConversationId = target.id;
+  closeModal();
+  renderAiChatMessages();
+  updateAiChatStatsBar();
+  if (appState.isConnected) {
+    saveAiChatToServer(store);
+  } else {
+    saveLocalAiStore(store);
+  }
+}
+
+async function openAiUserServerLogFile(logFilePath, username) {
+  if (!appState.isConnected) {
+    showToast('Connect to a server first', 'warning');
+    return;
+  }
+  closeModal();
+  await openLogViewer({
+    mode: 'file',
+    title: `AI Chat Log (${username})`,
+    subtitle: logFilePath,
+    badge: 'AI LOG',
+    filePath: logFilePath,
+    fileName: 'chat.log'
+  });
+}
+
+async function discoverServerUserAiLogs() {
+  const listEl = document.getElementById('aiServerUserLogsList');
+  if (!listEl) return;
+  if (!appState.isConnected) {
+    listEl.innerHTML = '<div class="mono-sub">Connect to a server to inspect user-wise chat logs stored on the server.</div>';
+    return;
+  }
+
+  const script = `
+    seen=""
+    for base in "$HOME/.serverctl/ai-chat-logs" /root/.serverctl/ai-chat-logs /home/*/.serverctl/ai-chat-logs /Users/*/.serverctl/ai-chat-logs; do
+      [ -d "$base" ] || continue
+      for udir in "$base"/*; do
+        [ -d "$udir" ] || continue
+        rdir=$(cd "$udir" 2>/dev/null && pwd -P || echo "$udir")
+        case "$seen" in *"|$rdir|"*) continue;; esac
+        seen="$seen|$rdir|"
+        uname=$(basename "$udir")
+        lfile="$rdir/chat.log"
+        hfile="$rdir/history.json"
+        lbytes=0; llines=0
+        if [ -f "$lfile" ]; then
+          lbytes=$(wc -c < "$lfile" 2>/dev/null | tr -d ' ')
+          llines=$(wc -l < "$lfile" 2>/dev/null | tr -d ' ')
+        fi
+        hmeta=""
+        if [ -f "$hfile" ]; then
+          hmeta=$(tr -d '\\n\\r' < "$hfile" 2>/dev/null | sed -n 's/.*"totals"[[:space:]]*:[[:space:]]*{\\([^}]*\\)}.*/\\1/p')
+        fi
+        printf '%s\\t%s\\t%s\\t%s\\t%s\\n' "$uname" "$rdir" "$lbytes" "$llines" "$hmeta"
+      done
+    done
+  `;
+  const res = await runSSHCommand(script, { skipSudo: true });
+  const target = document.getElementById('aiServerUserLogsList');
+  if (!target) return;
+
+  const lines = String((res && res.stdout) || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (lines.length === 0) {
+    target.innerHTML = '<div class="mono-sub">No saved chat logs found on this server yet. Send a message to create your user log.</div>';
+    return;
+  }
+
+  target.innerHTML = lines.map(line => {
+    const parts = line.split('\t');
+    const uname = parts[0] || 'user';
+    const rdir = parts[1] || '';
+    const lbytes = Number(parts[2] || 0);
+    const llines = Number(parts[3] || 0);
+    const hmeta = parts[4] || '';
+    const chatsM = hmeta.match(/"totalChats"\s*:\s*(\d+)/);
+    const tokM = hmeta.match(/"totalTokens"\s*:\s*(\d+)/);
+    const costM = hmeta.match(/"totalCostUsd"\s*:\s*([0-9.eE+-]+)/);
+    const chatsCount = chatsM ? Number(chatsM[1]) : 0;
+    const tokCount = tokM ? Number(tokM[1]) : 0;
+    const costVal = costM ? Number(costM[1]) : 0;
+    const logFilePath = `${rdir}/chat.log`;
+    const sizeText = lbytes >= 1024 ? `${(lbytes / 1024).toFixed(1)} KB` : `${lbytes} B`;
+
+    return `
+      <div class="ai-conv-row" style="cursor: default;">
+        <div style="min-width: 0; flex: 1;">
+          <div class="ai-conv-title">User: ${escapeHtml(uname)} <span class="badge badge-online" style="font-size:9px; padding:1px 6px; margin-left:4px;">${formatAiCostUsd(costVal)}</span></div>
+          <div class="ai-conv-meta">${chatsCount} chats · ${formatAiTokenCount(tokCount)} tok · ${llines} log lines (${sizeText})</div>
+          <div class="ai-conv-meta" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(logFilePath)}</div>
+        </div>
+        <button type="button" class="btn btn-sm btn-secondary" onclick="openAiUserServerLogFile(${escapeHtml(JSON.stringify(logFilePath))}, ${escapeHtml(JSON.stringify(uname))})">View Log</button>
+      </div>
+    `;
+  }).join('');
+}
+
+function openAiUsageAndLogsModal() {
+  const store = getActiveAiUserStore();
+  const conv = getActiveAiConversationObj();
+  const cfg = aiChatState.config || {};
+  const pricing = cfg.activePricing || { inputPer1M: 0.30, outputPer1M: 2.50 };
+  recalculateAiUserStoreTotals(store);
+
+  const ctxTok = estimateCurrentAiContextTokens();
+  const paths = getActiveAiUserLogPaths(store.username);
+  const convsSorted = [...(store.conversations || [])].reverse();
+
+  const convListHtml = convsSorted.map(c => {
+    const isActive = c.id === store.activeConversationId;
+    const dt = new Date(c.updatedAt || c.createdAt || Date.now()).toLocaleString();
+    return `
+      <button type="button" class="ai-conv-row ${isActive ? 'is-active' : ''}" onclick="switchAiConversation(${escapeHtml(JSON.stringify(c.id))})">
+        <div style="min-width:0; flex:1;">
+          <div class="ai-conv-title">${escapeHtml(c.title || 'New Chat')} ${isActive ? '· Active' : ''}</div>
+          <div class="ai-conv-meta">${c.turnCount || 0} replies · ${formatAiTokenCount(c.totalTokens || 0)} tok · ${formatAiCostUsd(c.totalCostUsd || 0)} · ${escapeHtml(dt)}</div>
+        </div>
+      </button>
+    `;
+  }).join('');
+
+  const syncInfo = appState.isConnected
+    ? (store.syncStatus === 'error'
+        ? `<span style="color:#fca5a5;">Sync error: ${escapeHtml(store.syncError || 'failed')}</span>`
+        : `<span style="color:#34d399;">Saved on server (${escapeHtml(paths.displayLogPath)})</span>`)
+    : 'Not connected to a server (stored locally)';
+
+  openModal('AI Tokens, Cost & User Logs', `
+    <div class="ai-usage-grid">
+      <div class="ai-usage-card">
+        <div class="ai-usage-label">Next Turn Context</div>
+        <div class="ai-usage-val">~${formatAiTokenCount(ctxTok)} tok</div>
+        <div class="ai-usage-sub">In $${Number(pricing.inputPer1M || 0).toFixed(2)} / Out $${Number(pricing.outputPer1M || 0).toFixed(2)} per 1M</div>
+      </div>
+      <div class="ai-usage-card">
+        <div class="ai-usage-label">Current Conv Cost</div>
+        <div class="ai-usage-val" style="color:var(--accent-cyan);">${formatAiCostUsd(conv.totalCostUsd || 0)}</div>
+        <div class="ai-usage-sub">${formatAiTokenCount(conv.totalInputTokens)} in · ${formatAiTokenCount(conv.totalOutputTokens)} out</div>
+      </div>
+      <div class="ai-usage-card">
+        <div class="ai-usage-label">User Total (${escapeHtml(store.username)})</div>
+        <div class="ai-usage-val" style="color:#a78bfa;">${formatAiCostUsd(store.totals.totalCostUsd || 0)}</div>
+        <div class="ai-usage-sub">${store.totals.totalChats} chats · ${formatAiTokenCount(store.totals.totalTokens)} tok</div>
+      </div>
+      <div class="ai-usage-card">
+        <div class="ai-usage-label">Active Mode</div>
+        <div class="ai-usage-val">${getActiveAiMode() === 'executable' ? 'Executable' : 'Read-Only'}</div>
+        <div class="ai-usage-sub">${escapeHtml(cfg.activeModel || '')}</div>
+      </div>
+    </div>
+
+    <div class="form-group" style="margin-bottom:12px;">
+      <label>Server Log Storage</label>
+      <div class="mono-sub" style="margin-bottom:8px;">${syncInfo}</div>
+      ${appState.isConnected ? `
+        <div class="btn-group" style="flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm btn-secondary" onclick="openAiUserServerLogFile(${escapeHtml(JSON.stringify(paths.logPath))}, ${escapeHtml(JSON.stringify(store.username))})">View chat.log</button>
+          <button type="button" class="btn btn-sm btn-secondary" onclick="loadAiChatHistoryFromServer({ force: true }).then(() => openAiUsageAndLogsModal())">Reload Server History</button>
+          <button type="button" class="btn btn-sm btn-primary" onclick="closeModal(); startNewAiChatConversation();">+ New Chat</button>
+        </div>
+      ` : ''}
+    </div>
+
+    <div class="form-group" style="margin-bottom:12px;">
+      <label>Conversations (${escapeHtml(store.username)})</label>
+      <div class="ai-conv-list">${convListHtml || '<div class="mono-sub">No conversations yet.</div>'}</div>
+    </div>
+
+    <div class="form-group" style="margin-bottom:4px;">
+      <label>User-Wise Logs Found on Server</label>
+      <div id="aiServerUserLogsList" class="ai-conv-list">
+        <div class="mono-sub">${appState.isConnected ? 'Scanning server logs...' : 'Connect to a server to scan user-wise logs.'}</div>
+      </div>
+    </div>
+  `);
+
+  if (appState.isConnected) {
+    discoverServerUserAiLogs();
+  }
 }
 
 function autoResizeAiInput(el) {
@@ -9080,6 +9876,8 @@ function renderAiChatMessages() {
   const cfg = aiChatState.config || {};
   const meta = getAiProviderMeta(cfg.activeProvider);
   const messages = getActiveAiConversation();
+  const isExec = getActiveAiMode() === 'executable';
+  const username = getActiveAiChatUsername();
   const sendBtn = document.getElementById('btnSendAiChat');
   if (sendBtn) sendBtn.disabled = !!aiChatState.isSending;
 
@@ -9093,6 +9891,10 @@ function renderAiChatMessages() {
       `
       : '';
 
+    const modeDesc = isExec
+      ? 'Currently in <strong>Executable</strong> mode — AI can run commands directly on this server via SSH. Chat history &amp; cost logs are saved per user on the server.'
+      : 'Currently in <strong>Read-Only</strong> mode — zero server command execution. Switch to Executable mode anytime from the top badge to let AI run commands.';
+
     container.innerHTML = `
       <div class="ai-chat-welcome">
         <div class="ai-welcome-icon">
@@ -9100,13 +9902,12 @@ function renderAiChatMessages() {
             <path d="M12 2L14.5 9.5L22 12L14.5 14.5L12 22L9.5 14.5L2 12L9.5 9.5L12 2Z"/>
           </svg>
         </div>
-        <div class="ai-welcome-title">Ask About Your Server</div>
-        <div class="ai-welcome-sub">
-          Describe an issue or ask about CPU, RAM, disk, PM2 apps, Docker containers, Nginx sites, or recent logs. The assistant checks your current server state, asks clarifying cross-questions when needed, and is strictly <strong>read-only</strong>.
-        </div>
+        <div class="ai-welcome-title">Ask or Manage Your Server</div>
+        <div class="ai-welcome-sub">${modeDesc}</div>
         ${setupBanner}
       </div>
     `;
+    updateAiChatStatsBar();
     return;
   }
 
@@ -9114,7 +9915,7 @@ function renderAiChatMessages() {
     if (msg.role === 'user') {
       return `
         <div class="ai-msg-row is-user">
-          <div class="ai-msg-meta">You</div>
+          <div class="ai-msg-meta">You (${escapeHtml(username)})</div>
           <div class="ai-msg-bubble">${escapeHtml(msg.content).replace(/\n/g, '<br>')}</div>
         </div>
       `;
@@ -9128,6 +9929,33 @@ function renderAiChatMessages() {
       `;
     }
     const modelInfo = msg.model ? ` · ${msg.model}` : '';
+    const modeTag = msg.mode === 'executable' ? ' · Executable' : ' · Read-Only';
+
+    const execHtml = (Array.isArray(msg.executedCommands) && msg.executedCommands.length > 0)
+      ? `<div class="ai-exec-list">${msg.executedCommands.map(ec => {
+          const ok = Number(ec.exitCode) === 0 && ec.success !== false;
+          const combinedOut = [ec.stdout, ec.stderr, ec.error].filter(Boolean).join('\n').trim();
+          const durText = ec.durationMs ? ` · ${ec.durationMs}ms` : '';
+          return `
+            <div class="ai-exec-item">
+              <div class="ai-exec-head">
+                <span class="ai-exec-cmd">$ ${escapeHtml(ec.command || '')}</span>
+                <span class="ai-exec-exit ${ok ? 'is-ok' : 'is-fail'}">exit ${Number(ec.exitCode || 0)}${durText}</span>
+              </div>
+              ${combinedOut ? `<pre class="ai-exec-out">${escapeHtml(combinedOut)}</pre>` : ''}
+            </div>
+          `;
+        }).join('')}</div>`
+      : '';
+
+    const u = msg.usage;
+    const usageHtml = u
+      ? `<div class="ai-msg-usage-bar">
+          <span>${formatAiTokenCount(u.inputTokens)} in · ${formatAiTokenCount(u.outputTokens)} out (${formatAiTokenCount(u.totalTokens)} tok${u.estimated ? ' est.' : ''})</span>
+          <span class="ai-msg-usage-cost">~${formatAiCostUsd(u.approxCostUsd)}</span>
+        </div>`
+      : '';
+
     const isLast = msgIdx === messages.length - 1 && !aiChatState.isSending;
     const followUpsHtml = (isLast && Array.isArray(msg.followUps) && msg.followUps.length > 0)
       ? `<div class="ai-followup-chips">${msg.followUps.map((fq, qIdx) =>
@@ -9136,8 +9964,9 @@ function renderAiChatMessages() {
       : '';
     return `
       <div class="ai-msg-row is-assistant">
-        <div class="ai-msg-meta">${escapeHtml((msg.providerLabel || meta.label) + modelInfo)}</div>
-        <div class="ai-msg-bubble">${formatAiMarkdownSafe(msg.content)}</div>
+        <div class="ai-msg-meta">${escapeHtml((msg.providerLabel || meta.label) + modelInfo + modeTag)}</div>
+        <div class="ai-msg-bubble">${execHtml}${formatAiMarkdownSafe(msg.content)}</div>
+        ${usageHtml}
         ${followUpsHtml}
       </div>
     `;
@@ -9146,7 +9975,7 @@ function renderAiChatMessages() {
   if (aiChatState.isSending) {
     html += `
       <div class="ai-msg-row is-assistant">
-        <div class="ai-msg-meta">${escapeHtml(meta.label)}</div>
+        <div class="ai-msg-meta">${escapeHtml(meta.label)}${isExec ? ' · Running...' : ''}</div>
         <div class="ai-msg-bubble">
           <div class="ai-typing-dots" aria-label="Thinking"><span></span><span></span><span></span></div>
         </div>
@@ -9156,6 +9985,7 @@ function renderAiChatMessages() {
 
   container.innerHTML = html;
   container.scrollTop = container.scrollHeight;
+  updateAiChatStatsBar();
 }
 
 async function handleAiChatSubmit(event) {
@@ -9177,15 +10007,22 @@ async function handleAiChatSubmit(event) {
     return;
   }
 
-  const conv = getActiveAiConversation();
+  const store = getActiveAiUserStore();
+  const convObj = getActiveAiConversationObj();
+  const conv = convObj.messages;
+  const activeMode = getActiveAiMode();
   const priorHistory = conv
     .filter(m => !m.isError && (m.role === 'user' || m.role === 'assistant'))
     .slice(-20)
     .map(m => ({ role: m.role, content: m.content }));
 
+  if (!convObj.title || convObj.title === 'New Chat') {
+    convObj.title = question.length > 44 ? question.slice(0, 44) + '...' : question;
+  }
+  convObj.updatedAt = Date.now();
   conv.push({ role: 'user', content: question, ts: Date.now() });
-  if (conv.length > 40) {
-    conv.splice(0, conv.length - 40);
+  if (conv.length > AI_CHAT_MAX_STORED_MSGS) {
+    conv.splice(0, conv.length - AI_CHAT_MAX_STORED_MSGS);
   }
 
   if (input) {
@@ -9204,24 +10041,36 @@ async function handleAiChatSubmit(event) {
   }
 
   const serverContext = buildAiServerContext();
-  const res = await callAiChatAsync(
-    'askAsync',
-    question,
-    JSON.stringify(priorHistory),
-    serverContext
-  );
+  const bridgeMethod = (window.AndroidAiChat && typeof window.AndroidAiChat.askWithModeAsync === 'function')
+    ? 'askWithModeAsync'
+    : 'askAsync';
+  const res = bridgeMethod === 'askWithModeAsync'
+    ? await callAiChatAsync('askWithModeAsync', question, JSON.stringify(priorHistory), serverContext, activeMode)
+    : await callAiChatAsync('askAsync', question, JSON.stringify(priorHistory), serverContext);
 
   aiChatState.isSending = false;
 
+  let turnLogBlock = null;
   if (res && res.success && res.reply) {
-    conv.push({
+    const assistantMsg = {
       role: 'assistant',
       content: res.reply,
+      mode: res.mode || activeMode,
       followUps: Array.isArray(res.followUps) ? res.followUps : [],
+      executedCommands: Array.isArray(res.executedCommands) ? res.executedCommands : [],
+      usage: res.usage || null,
       providerLabel: res.providerLabel || meta.label,
       model: res.model || cfg.activeModel,
       ts: Date.now()
-    });
+    };
+    conv.push(assistantMsg);
+    convObj.updatedAt = assistantMsg.ts;
+    recalculateAiUserStoreTotals(store);
+    turnLogBlock = buildAiTurnLogBlock(store, convObj, question, assistantMsg);
+
+    if (assistantMsg.executedCommands.length > 0 && appState.isConnected) {
+      loadRealServerData().then(() => updateAiChatHeaderInfo()).catch(() => {});
+    }
   } else {
     conv.push({
       role: 'assistant',
@@ -9232,9 +10081,10 @@ async function handleAiChatSubmit(event) {
     });
   }
 
-  if (conv.length > 40) {
-    conv.splice(0, conv.length - 40);
+  if (conv.length > AI_CHAT_MAX_STORED_MSGS) {
+    conv.splice(0, conv.length - AI_CHAT_MAX_STORED_MSGS);
   }
   renderAiChatQuickChips();
   renderAiChatMessages();
+  saveAiChatToServer(store, turnLogBlock);
 }

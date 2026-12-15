@@ -238,7 +238,7 @@ public class MainActivity extends AppCompatActivity {
         webView.addJavascriptInterface(themeBridge, "AndroidTheme");
         applyNativeTheme(getSavedNativeTheme());
 
-        aiChatBridge = new AiChatBridge(this, webView, () -> isAppLocked);
+        aiChatBridge = new AiChatBridge(this, webView, () -> isAppLocked, sshBridge);
         webView.addJavascriptInterface(aiChatBridge, "AndroidAiChat");
 
         webView.setWebViewClient(new WebViewClient() {
@@ -1849,7 +1849,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /**
-     * Isolated, strictly read-only AI Q&A bridge with no access to SSHBridge or command execution.
+     * AI Q&A and optional executable SSH command bridge (gated by explicit mode toggle + app lock).
      */
     public static class AiChatBridge {
         private final AiChatHelper helper;
@@ -1858,7 +1858,12 @@ public class MainActivity extends AppCompatActivity {
         private final ExecutorService executor = Executors.newCachedThreadPool();
 
         public AiChatBridge(Context context, WebView webView, LockStateProvider lockStateProvider) {
-            this.helper = new AiChatHelper(context);
+            this(context, webView, lockStateProvider, null);
+        }
+
+        public AiChatBridge(Context context, WebView webView, LockStateProvider lockStateProvider, SSHBridge sshBridge) {
+            AiChatHelper.CommandExecutor cmdExecutor = sshBridge != null ? sshBridge::execCommand : null;
+            this.helper = new AiChatHelper(context, cmdExecutor);
             this.webView = webView;
             this.lockStateProvider = lockStateProvider;
         }
@@ -1903,6 +1908,14 @@ public class MainActivity extends AppCompatActivity {
         }
 
         @JavascriptInterface
+        public String estimateContextJson(String historyJson, String serverContext, String draftQuestion, String modeOverride) {
+            if (isLocked()) {
+                return "{\"success\":false,\"error\":\"App is locked\"}";
+            }
+            return helper.estimateContextJson(historyJson, serverContext, draftQuestion, modeOverride);
+        }
+
+        @JavascriptInterface
         public void testKeyAsync(String requestId, String provider, String apiKey) {
             executor.submit(() -> {
                 String json = isLocked()
@@ -1914,10 +1927,15 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void askAsync(String requestId, String question, String historyJson, String serverContext) {
+            askWithModeAsync(requestId, question, historyJson, serverContext, null);
+        }
+
+        @JavascriptInterface
+        public void askWithModeAsync(String requestId, String question, String historyJson, String serverContext, String mode) {
             executor.submit(() -> {
                 String json = isLocked()
                         ? "{\"success\":false,\"error\":\"App is locked\"}"
-                        : helper.askServerQuestion(question, historyJson, serverContext);
+                        : helper.askServerQuestion(question, historyJson, serverContext, mode);
                 dispatchAsyncResult(requestId, json);
             });
         }

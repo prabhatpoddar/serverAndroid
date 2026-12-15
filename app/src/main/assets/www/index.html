@@ -673,7 +673,7 @@
             </span>
             <div class="more-row-meta">
               <div class="more-tile-title">AI Server Chatbot</div>
-              <div class="more-tile-sub" id="moreAiChatSubtitle">Ask questions about this server · Read-only Q&amp;A</div>
+              <div class="more-tile-sub" id="moreAiChatSubtitle">Ask questions or run commands · Read-only / Executable</div>
             </div>
             <span class="more-tile-badge" id="moreBadgeAiChat">Gemini</span>
             <svg class="more-row-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg>
@@ -939,7 +939,27 @@
                 <span class="card-title">AI Chatbot &amp; Model</span>
                 <span class="badge badge-muted" id="aiChatConfigBadge">Key Required</span>
               </div>
-              <p class="mono-sub" style="margin-bottom:10px;">Choose Gemini, ChatGPT, or Claude and add your own API key. Strictly read-only — the AI can only answer questions about your server and cannot execute commands.</p>
+              <p class="mono-sub" style="margin-bottom:10px;">Choose Gemini, ChatGPT, or Claude and add your own API key. Supports Read-Only Q&amp;A or Executable mode to run commands on the server, with per-user server chat logs and token/cost tracking.</p>
+
+              <div class="form-group" style="margin-bottom:12px;">
+                <label>Default Execution Mode</label>
+                <div class="applock-methods-grid" style="grid-template-columns: 1fr 1fr;" role="radiogroup" aria-label="AI Execution Mode">
+                  <button type="button" class="applock-method-btn active" id="aiModeBtn-read_only" onclick="selectAiChatMode('read_only')" role="radio" aria-checked="true">
+                    <div class="applock-method-head">
+                      <span class="applock-method-title">Read-Only</span>
+                      <span class="applock-method-tag">Safe</span>
+                    </div>
+                    <span class="applock-method-sub">Zero command execution</span>
+                  </button>
+                  <button type="button" class="applock-method-btn" id="aiModeBtn-executable" onclick="selectAiChatMode('executable')" role="radio" aria-checked="false">
+                    <div class="applock-method-head">
+                      <span class="applock-method-title">Executable</span>
+                      <span class="applock-method-tag">SSH Cmds</span>
+                    </div>
+                    <span class="applock-method-sub">Run any cmd on server</span>
+                  </button>
+                </div>
+              </div>
 
               <div class="applock-methods-grid ai-provider-grid" role="radiogroup" aria-label="AI Provider">
                 <button type="button" class="applock-method-btn active" id="aiProviderBtn-gemini" onclick="selectAiChatProvider('gemini')" role="radio" aria-checked="true">
@@ -1278,7 +1298,7 @@
       </footer>
     </div>
 
-    <!-- Full-Screen Read-Only AI Server Chatbot -->
+    <!-- Full-Screen AI Server Chatbot -->
     <div id="aiChatScreen" class="log-screen-overlay ai-chat-overlay" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="aiChatTitle">
       <header class="log-screen-header">
         <button type="button" class="log-back-btn" id="btnCloseAiChat" onclick="closeAiChatScreen()" title="Back" aria-label="Back">
@@ -1287,30 +1307,40 @@
         <div class="log-header-info">
           <div class="log-header-title-row">
             <h2 id="aiChatTitle" class="log-viewer-title">Server AI</h2>
-            <span class="log-type-badge ai-readonly-badge">READ-ONLY</span>
+            <button type="button" class="log-type-badge ai-readonly-badge ai-mode-badge-btn" id="aiChatModeBadge" onclick="toggleAiChatMode()" title="Switch Read-Only / Executable mode">READ-ONLY</button>
           </div>
           <div id="aiChatSubtitle" class="log-viewer-subtitle font-mono">Gemini · Ready</div>
         </div>
         <div class="log-header-actions">
-          <button type="button" class="log-icon-btn" id="btnAiRefreshContext" onclick="refreshAiServerSnapshot()" title="Refresh read-only server snapshot" aria-label="Refresh server snapshot">
+          <button type="button" class="log-icon-btn" id="btnAiUsageLogs" onclick="openAiUsageAndLogsModal()" title="Token Usage, Cost &amp; Server User Logs" aria-label="Usage and Server Logs">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+          </button>
+          <button type="button" class="log-icon-btn" id="btnAiRefreshContext" onclick="refreshAiServerSnapshot()" title="Refresh server snapshot" aria-label="Refresh server snapshot">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
           </button>
           <button type="button" class="log-icon-btn" onclick="openAiSettingsFromChat()" title="AI Model &amp; API Key Settings" aria-label="AI Settings">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           </button>
-          <button type="button" class="log-icon-btn" onclick="clearAiChatMessages()" title="Clear conversation" aria-label="Clear chat">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+          <button type="button" class="log-icon-btn" onclick="startNewAiChatConversation()" title="New conversation" aria-label="New conversation">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           </button>
         </div>
       </header>
 
       <div class="ai-chat-context-bar">
         <div class="ai-context-chip" id="aiChatContextChip">No server connected</div>
-        <div class="ai-safety-chip">
-          <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-          <span>No execution</span>
-        </div>
+        <button type="button" class="ai-safety-chip ai-mode-toggle-btn" id="aiChatModeToggleBtn" onclick="toggleAiChatMode()" title="Switch between Read-Only and Executable modes">
+          <span id="aiChatModeToggleIcon"></span>
+          <span id="aiChatModeToggleText">Read-Only</span>
+        </button>
       </div>
+
+      <button type="button" class="ai-chat-stats-bar" id="aiChatStatsBar" onclick="openAiUsageAndLogsModal()" title="View token context, approx conversation cost, and server user logs">
+        <span class="ai-stat-pill" id="aiChatCtxTokensPill">Ctx: ~0 tok</span>
+        <span class="ai-stat-pill ai-stat-cost" id="aiChatConvCostPill">Conv: $0.0000</span>
+        <span class="ai-stat-pill ai-stat-total" id="aiChatUserTotalCostPill">Total: $0.0000</span>
+        <span class="ai-stat-pill ai-stat-log" id="aiChatLogSyncPill">Log: local</span>
+      </button>
 
       <div class="ai-chat-messages" id="aiChatMessages">
         <!-- Rendered dynamically by JS -->
@@ -1324,7 +1354,7 @@
           <button type="button" class="term-chip" onclick="askAiQuickPrompt('Are there any warnings, high restarts, or resource bottlenecks?')">Check bottlenecks</button>
         </div>
         <form class="ai-chat-composer" onsubmit="handleAiChatSubmit(event)">
-          <textarea id="aiChatInput" class="ai-chat-input" rows="1" placeholder="Ask a question about this server..." oninput="autoResizeAiInput(this)" onkeydown="handleAiChatKeydown(event)"></textarea>
+          <textarea id="aiChatInput" class="ai-chat-input" rows="1" placeholder="Ask a question about this server..." oninput="autoResizeAiInput(this); updateAiChatStatsBar();" onkeydown="handleAiChatKeydown(event)"></textarea>
           <button type="submit" class="btn btn-primary ai-send-btn" id="btnSendAiChat" title="Send question" aria-label="Send question">
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <line x1="22" y1="2" x2="11" y2="13"></line>

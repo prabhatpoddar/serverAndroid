@@ -13,11 +13,13 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class AiChatHelperTest {
@@ -309,6 +311,163 @@ public class AiChatHelperTest {
             assertEquals("Claude reply about server", claudeAsk.getString("reply"));
             assertEquals("sk-ant-3", lastAuthHeader.get());
             assertEquals("/v1/messages", lastPath.get());
+            assertTrue(claudeAsk.has("usage"));
+            assertTrue(claudeAsk.getJSONObject("usage").getBoolean("estimated"));
+        } finally {
+            running.set(false);
+            server.close();
+        }
+    }
+
+    @Test
+    public void calculatesTokenContextAndApproximateCostsAcrossModels() throws Exception {
+        assertEquals(0L, AiChatHelper.estimateTokens(""));
+        assertEquals(3L, AiChatHelper.estimateTokens("hello world!"));
+
+        AiChatHelper.ModelPricing gemFlash = AiChatHelper.getPricingForModel("gemini", "gemini-2.5-flash");
+        assertEquals(0.30d, gemFlash.inputPer1M, 0.0001d);
+        assertEquals(2.50d, gemFlash.outputPer1M, 0.0001d);
+
+        AiChatHelper.ModelPricing oaiMini = AiChatHelper.getPricingForModel("openai", "gpt-4o-mini");
+        assertEquals(0.15d, oaiMini.inputPer1M, 0.0001d);
+        assertEquals(0.60d, oaiMini.outputPer1M, 0.0001d);
+
+        AiChatHelper.ModelPricing claudeSonnet = AiChatHelper.getPricingForModel("claude", "claude-sonnet-4-20250514");
+        assertEquals(3.00d, claudeSonnet.inputPer1M, 0.0001d);
+        assertEquals(15.00d, claudeSonnet.outputPer1M, 0.0001d);
+
+        double cost = AiChatHelper.calculateCostUsd("openai", "gpt-4o-mini", 1_000_000L, 500_000L);
+        assertEquals(0.45d, cost, 0.0001d);
+
+        AiChatHelper helper = new AiChatHelper(new InMemoryStore());
+        helper.saveConfigFromJson("{\"provider\":\"gemini\",\"model\":\"gemini-2.5-flash\",\"executionMode\":\"read_only\",\"apiKey\":\"k\"}");
+        JSONObject est = new JSONObject(helper.estimateContextJson("[]", "CPU: 22%", "Check CPU", null));
+        assertTrue(est.getBoolean("success"));
+        assertTrue(est.getLong("contextTokens") > 50L);
+        assertTrue(est.getDouble("approxInputCostUsd") > 0.0d);
+    }
+
+    @Test
+    public void supportsReadOnlyAndExecutableModesWithToolLoopAndUsageSummation() throws Exception {
+        List<String> executedCmds = new ArrayList<>();
+        AiChatHelper.CommandExecutor mockExec = cmd -> {
+            executedCmds.add(cmd);
+            return "{\"success\":true,\"exitCode\":0,\"stdout\":\"up 12 days\",\"stderr\":\"\"}";
+        };
+
+        AtomicInteger reqCount = new AtomicInteger(0);
+        AtomicBoolean running = new AtomicBoolean(true);
+        ServerSocket server = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"));
+        Thread serverThread = new Thread(() -> {
+            while (running.get()) {
+                try (Socket socket = server.accept()) {
+                    BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+                    String requestLine = reader.readLine();
+                    if (requestLine == null || requestLine.isEmpty()) continue;
+                    String path = requestLine.split(" ")[1];
+
+                    int contentLength = 0;
+                    String line;
+                    while ((line = reader.readLine()) != null && !line.isEmpty()) {
+                        int colon = line.indexOf(':');
+                        if (colon > 0 && "content-length".equalsIgnoreCase(line.substring(0, colon).trim())) {
+                            contentLength = Integer.parseInt(line.substring(colon + 1).trim());
+                        }
+                    }
+                    char[] bodyChars = new char[contentLength];
+                    int readTotal = 0;
+                    while (readTotal < contentLength) {
+                        int r = reader.read(bodyChars, readTotal, contentLength - readTotal);
+                        if (r < 0) break;
+                        readTotal += r;
+                    }
+                    String reqBody = new String(bodyChars, 0, readTotal);
+                    int idx = reqCount.incrementAndGet();
+
+                    String respJson;
+                    if (path.contains(":generateContent")) {
+                        if (reqBody.contains("functionDeclarations") && !reqBody.contains("functionResponse")) {
+                            respJson = "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"execute_server_command\",\"args\":{\"command\":\"uptime\"}}}]}}],\"usageMetadata\":{\"promptTokenCount\":200,\"candidatesTokenCount\":20,\"totalTokenCount\":220}}";
+                        } else {
+                            respJson = "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Uptime is 12 days.\"}]}}],\"usageMetadata\":{\"promptTokenCount\":260,\"candidatesTokenCount\":15,\"totalTokenCount\":275}}";
+                        }
+                    } else if ("/v1/chat/completions".equals(path)) {
+                        if (reqBody.contains("\"tools\"") && !reqBody.contains("\"role\":\"tool\"")) {
+                            respJson = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"execute_server_command\",\"arguments\":\"{\\\"command\\\":\\\"uptime\\\"}\"}}]}}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":25,\"total_tokens\":125}}";
+                        } else {
+                            respJson = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"Server has been up 12 days.\"}}],\"usage\":{\"prompt_tokens\":150,\"completion_tokens\":20,\"total_tokens\":170}}";
+                        }
+                    } else if ("/v1/messages".equals(path)) {
+                        if (reqBody.contains("\"tools\"") && !reqBody.contains("\"tool_result\"")) {
+                            respJson = "{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"execute_server_command\",\"input\":{\"command\":\"uptime\"}}],\"usage\":{\"input_tokens\":300,\"output_tokens\":30}}";
+                        } else {
+                            respJson = "{\"content\":[{\"type\":\"text\",\"text\":\"Claude ran uptime: up 12 days.\"}],\"usage\":{\"input_tokens\":350,\"output_tokens\":25}}";
+                        }
+                    } else {
+                        respJson = "{}";
+                    }
+
+                    byte[] bytes = respJson.getBytes(StandardCharsets.UTF_8);
+                    String httpResp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + bytes.length + "\r\nConnection: close\r\n\r\n";
+                    OutputStream os = socket.getOutputStream();
+                    os.write(httpResp.getBytes(StandardCharsets.UTF_8));
+                    os.write(bytes);
+                    os.flush();
+                } catch (Exception ignored) {
+                    if (!running.get()) break;
+                }
+            }
+        });
+        serverThread.setDaemon(true);
+        serverThread.start();
+
+        try {
+            String baseUrl = "http://127.0.0.1:" + server.getLocalPort();
+            AiChatHelper helper = new AiChatHelper(new InMemoryStore(), baseUrl, baseUrl, baseUrl, mockExec);
+
+            // Default mode is read_only
+            assertEquals(AiChatHelper.MODE_READ_ONLY, helper.getExecutionMode());
+
+            // Read-only mode must NOT execute commands even with CommandExecutor wired
+            helper.saveConfigFromJson("{\"provider\":\"gemini\",\"model\":\"gemini-2.5-flash\",\"apiKey\":\"gkey\",\"executionMode\":\"read_only\"}");
+            JSONObject roRes = new JSONObject(helper.askServerQuestion("Check uptime", "[]", "Host: box1", "read_only"));
+            assertTrue(roRes.getBoolean("success"));
+            assertEquals("read_only", roRes.getString("mode"));
+            assertEquals(0, roRes.getJSONArray("executedCommands").length());
+            assertTrue(executedCmds.isEmpty());
+
+            // Executable mode runs tool loop for Gemini and sums tokens across 2 calls
+            helper.saveConfigFromJson("{\"provider\":\"gemini\",\"executionMode\":\"executable\"}");
+            JSONObject gemExec = new JSONObject(helper.askServerQuestion("Run uptime", "[]", "Host: box1", "executable"));
+            assertTrue(gemExec.getBoolean("success"));
+            assertEquals("executable", gemExec.getString("mode"));
+            assertEquals("Uptime is 12 days.", gemExec.getString("reply"));
+            assertEquals(1, gemExec.getJSONArray("executedCommands").length());
+            assertEquals("uptime", gemExec.getJSONArray("executedCommands").getJSONObject(0).getString("command"));
+            assertEquals(460L, gemExec.getJSONObject("usage").getLong("inputTokens"));
+            assertEquals(35L, gemExec.getJSONObject("usage").getLong("outputTokens"));
+            assertEquals(495L, gemExec.getJSONObject("usage").getLong("totalTokens"));
+            assertFalse(gemExec.getJSONObject("usage").getBoolean("estimated"));
+            assertTrue(gemExec.getJSONObject("usage").getDouble("approxCostUsd") > 0.0d);
+
+            // Executable mode works for OpenAI
+            helper.saveConfigFromJson("{\"provider\":\"openai\",\"model\":\"gpt-4o-mini\",\"apiKey\":\"okey\",\"executionMode\":\"executable\"}");
+            JSONObject oaiExec = new JSONObject(helper.askServerQuestion("Run uptime", "[]", "Host: box1", "executable"));
+            assertTrue(oaiExec.getBoolean("success"));
+            assertEquals("Server has been up 12 days.", oaiExec.getString("reply"));
+            assertEquals(1, oaiExec.getJSONArray("executedCommands").length());
+            assertEquals(250L, oaiExec.getJSONObject("usage").getLong("inputTokens"));
+            assertEquals(45L, oaiExec.getJSONObject("usage").getLong("outputTokens"));
+
+            // Executable mode works for Claude
+            helper.saveConfigFromJson("{\"provider\":\"claude\",\"model\":\"claude-sonnet-4-20250514\",\"apiKey\":\"ckey\",\"executionMode\":\"executable\"}");
+            JSONObject claudeExec = new JSONObject(helper.askServerQuestion("Run uptime", "[]", "Host: box1", "executable"));
+            assertTrue(claudeExec.getBoolean("success"));
+            assertEquals("Claude ran uptime: up 12 days.", claudeExec.getString("reply"));
+            assertEquals(1, claudeExec.getJSONArray("executedCommands").length());
+            assertEquals(650L, claudeExec.getJSONObject("usage").getLong("inputTokens"));
+            assertEquals(55L, claudeExec.getJSONObject("usage").getLong("outputTokens"));
+            assertEquals(3, executedCmds.size());
         } finally {
             running.set(false);
             server.close();
