@@ -3,9 +3,9 @@
         <item name="colorPrimary">#6366f1</item>
         <item name="colorPrimaryVariant">#4f46e5</item>
         <item name="colorOnPrimary">#ffffff</item>
-        <item name="android:statusBarColor">#090e1a</item>
-        <item name="android:navigationBarColor">#090e1a</item>
-        <item name="android:windowBackground">#090e1a</item>
+        <item name="android:statusBarColor">#000000</item>
+        <item name="android:navigationBarColor">#000000</item>
+        <item name="android:windowBackground">#000000</item>
     </style>
 
     <style name="PinKeypadButton">

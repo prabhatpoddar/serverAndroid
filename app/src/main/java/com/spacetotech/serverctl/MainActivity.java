@@ -204,7 +204,7 @@ public class MainActivity extends AppCompatActivity {
         WebView.setWebContentsDebuggingEnabled(isDebuggable);
 
         webView = findViewById(R.id.webview);
-        webView.setBackgroundColor(Color.parseColor("#090e1a"));
+        webView.setBackgroundColor(Color.parseColor("#000000"));
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
 
         WebSettings webSettings = webView.getSettings();
@@ -515,15 +515,15 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private String normalizeThemeId(String themeId) {
-        if ("dark".equals(themeId) || "light".equals(themeId)) {
+        if ("default".equals(themeId) || "light".equals(themeId)) {
             return themeId;
         }
-        return "default";
+        return "dark";
     }
 
     private String getSavedNativeTheme() {
         SharedPreferences prefs = getSharedPreferences(THEME_PREFS_NAME, Context.MODE_PRIVATE);
-        return normalizeThemeId(prefs.getString(KEY_APP_THEME, "default"));
+        return normalizeThemeId(prefs.getString(KEY_APP_THEME, "dark"));
     }
 
     private void applyNativeTheme(String themeId) {
@@ -752,7 +752,7 @@ public class MainActivity extends AppCompatActivity {
         if (appLockOverlay != null) {
             appLockOverlay.setVisibility(View.VISIBLE);
         }
-        applySystemBarsForTheme("default");
+        applySystemBarsForTheme("dark");
 
         String mode = appLockHelper.getMode();
         if (AppLockHelper.MODE_PIN.equals(mode)) {

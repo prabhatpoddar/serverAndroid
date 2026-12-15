@@ -12,10 +12,10 @@
         if (t === 'dark' || t === 'light' || t === 'default') {
           document.documentElement.setAttribute('data-theme', t);
         } else {
-          document.documentElement.setAttribute('data-theme', 'default');
+          document.documentElement.setAttribute('data-theme', 'dark');
         }
       } catch (e) {
-        document.documentElement.setAttribute('data-theme', 'default');
+        document.documentElement.setAttribute('data-theme', 'dark');
       }
     })();
   </script>
@@ -860,23 +860,11 @@
             <div class="card glass-card" id="themeSettingsCard">
               <div class="section-card-header">
                 <span class="card-title">Appearance &amp; Theme</span>
-                <span class="badge badge-online" id="activeThemeBadge">Default</span>
+                <span class="badge badge-online" id="activeThemeBadge">Full Dark</span>
               </div>
               <p class="mono-sub" style="margin-bottom:10px;">Choose how OpsDeck looks across dashboards, terminal, and logs.</p>
               <div class="theme-options-grid" role="radiogroup" aria-label="App Theme">
-                <button type="button" class="theme-option-btn active" id="themeOpt-default" data-theme-choice="default" onclick="selectAppTheme('default')" role="radio" aria-checked="true">
-                  <div class="theme-preview-swatch theme-swatch-default" aria-hidden="true">
-                    <span class="swatch-topbar"></span>
-                    <span class="swatch-card"></span>
-                    <span class="swatch-accent"></span>
-                  </div>
-                  <div class="theme-option-meta">
-                    <span class="theme-option-title">Default</span>
-                    <span class="theme-option-sub">Midnight Slate</span>
-                  </div>
-                </button>
-
-                <button type="button" class="theme-option-btn" id="themeOpt-dark" data-theme-choice="dark" onclick="selectAppTheme('dark')" role="radio" aria-checked="false">
+                <button type="button" class="theme-option-btn active" id="themeOpt-dark" data-theme-choice="dark" onclick="selectAppTheme('dark')" role="radio" aria-checked="true">
                   <div class="theme-preview-swatch theme-swatch-dark" aria-hidden="true">
                     <span class="swatch-topbar"></span>
                     <span class="swatch-card"></span>
@@ -885,6 +873,18 @@
                   <div class="theme-option-meta">
                     <span class="theme-option-title">Full Dark</span>
                     <span class="theme-option-sub">Pitch Black</span>
+                  </div>
+                </button>
+
+                <button type="button" class="theme-option-btn" id="themeOpt-default" data-theme-choice="default" onclick="selectAppTheme('default')" role="radio" aria-checked="false">
+                  <div class="theme-preview-swatch theme-swatch-default" aria-hidden="true">
+                    <span class="swatch-topbar"></span>
+                    <span class="swatch-card"></span>
+                    <span class="swatch-accent"></span>
+                  </div>
+                  <div class="theme-option-meta">
+                    <span class="theme-option-title">Midnight</span>
+                    <span class="theme-option-sub">Deep Slate</span>
                   </div>
                 </button>
 

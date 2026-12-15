@@ -56,14 +56,14 @@ let appState = {
   gitTokens: [],
   gitServerInfo: '',
   aiKeys: [],
-  theme: 'default'
+  theme: 'dark'
 };
 
 const THEME_STORAGE_KEY = 'ops_theme_v1';
 const APP_THEMES = {
-  default: { id: 'default', label: 'Default', subtitle: 'Midnight Slate' },
   dark:    { id: 'dark',    label: 'Full Dark', subtitle: 'Pitch Black' },
-  light:   { id: 'light',   label: 'White', subtitle: 'Clean Light' }
+  default: { id: 'default', label: 'Midnight',  subtitle: 'Deep Slate' },
+  light:   { id: 'light',   label: 'White',     subtitle: 'Clean Light' }
 };
 const RECENT_ACTIONS_STORAGE_KEY = 'ops_recent_actions_v1';
 const POLLING_INTERVAL_STORAGE_KEY = 'ops_polling_interval_v1';
@@ -8144,7 +8144,7 @@ function lockAppNowFromSettings() {
 }
 
 function loadThemePref() {
-  let saved = 'default';
+  let saved = 'dark';
   try {
     const raw = localStorage.getItem(THEME_STORAGE_KEY);
     if (raw && APP_THEMES[raw]) {
@@ -8158,7 +8158,7 @@ function loadThemePref() {
 }
 
 function applyTheme(themeId, options = {}) {
-  const validId = APP_THEMES[themeId] ? themeId : 'default';
+  const validId = APP_THEMES[themeId] ? themeId : 'dark';
   appState.theme = validId;
   document.documentElement.setAttribute('data-theme', validId);
 
@@ -8192,7 +8192,7 @@ function selectAppTheme(themeId) {
 }
 
 function renderSettingsThemeUI() {
-  const activeId = APP_THEMES[appState.theme] ? appState.theme : 'default';
+  const activeId = APP_THEMES[appState.theme] ? appState.theme : 'dark';
   const badge = document.getElementById('activeThemeBadge');
   if (badge) {
     badge.textContent = APP_THEMES[activeId].label;
