@@ -119,6 +119,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (closeBtn) closeBtn.style.display = appState.isConnected ? 'flex' : 'none';
   checkPendingExternalBackup();
   initPullToRefresh();
+  initModalSheetDrag();
   renderAppLockSettings();
   loadAiChatConfig();
 });
@@ -222,8 +223,10 @@ function switchLoginSegment(seg) {
   if (layout) {
     if (seg === 'form') {
       layout.classList.add('show-form');
+      animatePanelEnter(document.getElementById('colSSHForm'));
     } else {
       layout.classList.remove('show-form');
+      animatePanelEnter(document.getElementById('colSavedLogins'));
       window._editingServerId = null;
       const editBanner = document.getElementById('formEditBanner');
       if (editBanner) editBanner.style.display = 'none';
@@ -342,8 +345,18 @@ function setOpsAuthMethod(type) {
 
   const passGroup = document.getElementById('opsPasswordGroup');
   const keyGroup = document.getElementById('opsKeyGroup');
-  if (passGroup) passGroup.style.display = (type === 'password') ? 'block' : 'none';
-  if (keyGroup) keyGroup.style.display = (type === 'key') ? 'block' : 'none';
+  if (passGroup) {
+    const showPass = (type === 'password');
+    const wasHidden = passGroup.style.display === 'none';
+    passGroup.style.display = showPass ? 'block' : 'none';
+    if (showPass && wasHidden) animatePanelEnter(passGroup);
+  }
+  if (keyGroup) {
+    const showKey = (type === 'key');
+    const wasHidden = keyGroup.style.display === 'none';
+    keyGroup.style.display = showKey ? 'block' : 'none';
+    if (showKey && wasHidden) animatePanelEnter(keyGroup);
+  }
 
   updateSSHCommandPreview();
 }
@@ -356,7 +369,11 @@ function toggleOpsAuthFields() {
 function toggleSudoPasswordInput() {
   const isSudo = document.getElementById('opsSudoToggle')?.checked;
   const passGroup = document.getElementById('opsSudoPassGroup');
-  if (passGroup) passGroup.style.display = isSudo ? 'block' : 'none';
+  if (passGroup) {
+    const wasHidden = passGroup.style.display === 'none';
+    passGroup.style.display = isSudo ? 'block' : 'none';
+    if (isSudo && wasHidden) animatePanelEnter(passGroup);
+  }
 }
 
 function togglePasswordVisibility(inputId, btn) {
@@ -448,12 +465,14 @@ function updateSSHCommandPreview() {
 function copySSHCommandPreview() {
   const previewEl = document.getElementById('sshCmdPreview');
   if (!previewEl) return;
+  const btn = previewEl.closest('.ssh-command-preview-card')?.querySelector('.btn-copy-preview');
   copyTextToClipboard(previewEl.innerText, (ok) => {
     const status = document.getElementById('copyPreviewStatus');
     if (status) {
       status.innerText = ok ? '✓ Copied' : 'Failed';
       setTimeout(() => { status.innerText = ''; }, 2000);
     }
+    if (ok && btn) pulseCopiedEl(btn);
   });
 }
 
@@ -1808,6 +1827,77 @@ function formatCompactBytes(bytes) {
   return (val >= 10 ? Math.round(val) : parseFloat(val.toFixed(1))) + sizes[i];
 }
 
+// Smooth UI Animation Helpers
+function prefersReducedMotion() {
+  return typeof window !== 'undefined'
+    && window.matchMedia
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function animatePanelEnter(el, cls = 'panel-animate-in') {
+  if (!el || prefersReducedMotion()) return;
+  el.classList.remove(cls);
+  void el.offsetWidth;
+  el.classList.add(cls);
+  const cleanup = () => el.classList.remove(cls);
+  el.addEventListener('animationend', cleanup, { once: true });
+}
+
+function pulseCopiedEl(el) {
+  if (!el || prefersReducedMotion()) return;
+  el.classList.remove('is-copied-pop');
+  void el.offsetWidth;
+  el.classList.add('is-copied-pop');
+  el.addEventListener('animationend', () => el.classList.remove('is-copied-pop'), { once: true });
+}
+
+function animateMetricValue(el, targetVal, suffix = '%', decimals = 1) {
+  if (!el) return;
+  const target = Number(targetVal) || 0;
+  const formattedTarget = `${target.toFixed(decimals)}${suffix}`;
+
+  if (prefersReducedMotion() || typeof requestAnimationFrame !== 'function') {
+    el.dataset.numVal = String(target);
+    if (el.textContent !== formattedTarget) el.textContent = formattedTarget;
+    return;
+  }
+
+  const prev = el.dataset.numVal !== undefined ? parseFloat(el.dataset.numVal) : NaN;
+  if (Number.isNaN(prev)) {
+    el.dataset.numVal = String(target);
+    if (el.textContent !== formattedTarget) el.textContent = formattedTarget;
+    return;
+  }
+  if (Math.abs(prev - target) < 0.05) {
+    el.dataset.numVal = String(target);
+    if (el.textContent !== formattedTarget) el.textContent = formattedTarget;
+    return;
+  }
+
+  if (el._metricRafId) {
+    cancelAnimationFrame(el._metricRafId);
+    el._metricRafId = null;
+  }
+
+  const startTime = performance.now();
+  const duration = 420;
+  const tick = (now) => {
+    const p = Math.min(1, (now - startTime) / duration);
+    const eased = 1 - Math.pow(1 - p, 3);
+    const cur = prev + (target - prev) * eased;
+    el.dataset.numVal = String(cur);
+    el.textContent = `${cur.toFixed(decimals)}${suffix}`;
+    if (p < 1) {
+      el._metricRafId = requestAnimationFrame(tick);
+    } else {
+      el._metricRafId = null;
+      el.dataset.numVal = String(target);
+      el.textContent = formattedTarget;
+    }
+  };
+  el._metricRafId = requestAnimationFrame(tick);
+}
+
 // 1. Dashboard
 function renderDashboard() {
   const m = appState.serverMetrics;
@@ -1839,17 +1929,17 @@ function renderDashboard() {
   setText('dashUptime', m.uptime);
   setText('dashLastUpdatedText', `Updated ${new Date().toLocaleTimeString()}`);
 
-  setText('cpuVal', `${m.cpu.toFixed(1)}%`);
+  animateMetricValue(document.getElementById('cpuVal'), m.cpu, '%', 1);
   setWidth('cpuBar', m.cpu);
   setLevelClass('cpuVal', m.cpu);
   setText('cpuCores', `${m.cpuCores || 1}c · ${m.loadAvg || '0.00'}`);
 
-  setText('ramVal', `${m.ram.toFixed(1)}%`);
+  animateMetricValue(document.getElementById('ramVal'), m.ram, '%', 1);
   setWidth('ramBar', m.ram);
   setLevelClass('ramVal', m.ram);
   setText('ramSub', `${m.ramUsed} / ${m.ramTotal}`);
 
-  setText('diskVal', `${m.disk.toFixed(1)}%`);
+  animateMetricValue(document.getElementById('diskVal'), m.disk, '%', 1);
   setWidth('diskBar', m.disk);
   setLevelClass('diskVal', m.disk);
   setText('diskSub', `${m.diskUsed} / ${m.diskTotal}`);
@@ -2347,6 +2437,8 @@ function reconcileKeyedList(container, items, getKey, createEl, updateEl, emptyH
 
   const desiredNodes = [];
   const seenKeys = new Set();
+  const animateNew = !prefersReducedMotion();
+  let newItemCount = 0;
   items.forEach(item => {
     const key = String(getKey(item));
     seenKeys.add(key);
@@ -2354,6 +2446,17 @@ function reconcileKeyedList(container, items, getKey, createEl, updateEl, emptyH
     if (!el) {
       el = createEl(item);
       el.dataset.itemKey = key;
+      if (animateNew) {
+        el.style.setProperty('--stagger-idx', String(Math.min(newItemCount, 10)));
+        el.classList.add('item-enter');
+        const clearAnim = () => {
+          el.classList.remove('item-enter');
+          el.style.removeProperty('--stagger-idx');
+        };
+        el.addEventListener('animationend', clearAnim, { once: true });
+        setTimeout(clearAnim, 650);
+        newItemCount++;
+      }
     }
     updateEl(el, item);
     desiredNodes.push(el);
@@ -4611,7 +4714,10 @@ function switchProcSegment(seg) {
   };
   const setVis = (id, visible) => {
     const el = document.getElementById(id);
-    if (el) el.style.display = visible ? 'block' : 'none';
+    if (!el) return;
+    const wasHidden = el.style.display === 'none';
+    el.style.display = visible ? 'block' : 'none';
+    if (visible && wasHidden) animatePanelEnter(el);
   };
   setActive('segProcPM2', seg === 'pm2');
   setActive('segProcContainers', seg === 'containers');
@@ -5205,6 +5311,12 @@ function openModal(title, contentHtml) {
     clearTimeout(_modalCloseTimer);
     _modalCloseTimer = null;
   }
+  const sheet = overlay.querySelector('.modal-sheet');
+  if (sheet) {
+    sheet.classList.remove('is-dragging', 'is-settling');
+    sheet.style.transform = '';
+    sheet.style.opacity = '';
+  }
   overlay.classList.remove('closing');
   document.getElementById('modalTitle').innerText = title;
   document.getElementById('modalBody').innerHTML = contentHtml;
@@ -5219,12 +5331,80 @@ function closeModal() {
   }
   const overlay = document.getElementById('modalOverlay');
   if (!overlay || !overlay.classList.contains('active')) return;
+  const sheet = overlay.querySelector('.modal-sheet');
+  if (sheet) {
+    sheet.classList.remove('is-dragging', 'is-settling');
+    sheet.style.transform = '';
+    sheet.style.opacity = '';
+  }
   overlay.classList.add('closing');
   if (_modalCloseTimer) clearTimeout(_modalCloseTimer);
   _modalCloseTimer = setTimeout(() => {
     overlay.classList.remove('active', 'closing');
     _modalCloseTimer = null;
   }, 190);
+}
+
+function initModalSheetDrag() {
+  const overlay = document.getElementById('modalOverlay');
+  if (!overlay || overlay.dataset.dragWired) return;
+  const sheet = overlay.querySelector('.modal-sheet');
+  const header = overlay.querySelector('.modal-header');
+  const handle = overlay.querySelector('.modal-drag-handle');
+  if (!sheet || !header) return;
+  overlay.dataset.dragWired = '1';
+
+  let startY = 0;
+  let dragging = false;
+  let deltaY = 0;
+
+  const onStart = (e) => {
+    if (!overlay.classList.contains('active') || overlay.classList.contains('closing')) return;
+    if (!e.touches || e.touches.length !== 1) return;
+    if (e.target && e.target.closest && e.target.closest('.close-btn')) return;
+    startY = e.touches[0].clientY;
+    deltaY = 0;
+    dragging = true;
+    sheet.classList.remove('is-settling');
+    sheet.classList.add('is-dragging');
+  };
+
+  const onMove = (e) => {
+    if (!dragging || !e.touches || e.touches.length !== 1) return;
+    const rawDy = e.touches[0].clientY - startY;
+    deltaY = rawDy > 0 ? rawDy : rawDy * 0.18;
+    if (rawDy > 4 && e.cancelable) e.preventDefault();
+    const clampedDy = Math.max(-14, deltaY);
+    const opacity = Math.max(0.45, 1 - Math.max(0, clampedDy) / 420);
+    sheet.style.transform = `translate3d(0, ${clampedDy.toFixed(1)}px, 0)`;
+    sheet.style.opacity = opacity.toFixed(2);
+  };
+
+  const onEnd = () => {
+    if (!dragging) return;
+    dragging = false;
+    sheet.classList.remove('is-dragging');
+    if (deltaY > 95) {
+      closeModal();
+    } else {
+      sheet.classList.add('is-settling');
+      sheet.style.transform = 'translate3d(0, 0, 0)';
+      sheet.style.opacity = '1';
+      setTimeout(() => {
+        sheet.classList.remove('is-settling');
+        sheet.style.transform = '';
+        sheet.style.opacity = '';
+      }, 280);
+    }
+    deltaY = 0;
+  };
+
+  [header, handle].filter(Boolean).forEach(target => {
+    target.addEventListener('touchstart', onStart, { passive: true });
+    target.addEventListener('touchmove', onMove, { passive: false });
+    target.addEventListener('touchend', onEnd, { passive: true });
+    target.addEventListener('touchcancel', onEnd, { passive: true });
+  });
 }
 
 let _pendingConfirmCallback = null;
@@ -6415,8 +6595,14 @@ function openMoreFeature(featureId) {
 
   const hub = document.getElementById('moreHubView');
   const detail = document.getElementById('moreFeatureView');
-  if (hub) hub.style.display = 'none';
-  if (detail) detail.style.display = 'block';
+  if (hub) {
+    hub.classList.remove('is-returning');
+    hub.style.display = 'none';
+  }
+  if (detail) {
+    detail.style.display = 'block';
+    animatePanelEnter(detail, 'is-entering');
+  }
 
   const meta = MORE_FEATURE_META[featureId];
   setElTextIfChanged(document.getElementById('moreFeatureTitle'), meta.title);
@@ -6441,8 +6627,14 @@ function closeMoreFeature() {
   appState.moreFeature = null;
   const hub = document.getElementById('moreHubView');
   const detail = document.getElementById('moreFeatureView');
-  if (detail) detail.style.display = 'none';
-  if (hub) hub.style.display = 'block';
+  if (detail) {
+    detail.classList.remove('is-entering');
+    detail.style.display = 'none';
+  }
+  if (hub) {
+    hub.style.display = 'block';
+    animatePanelEnter(hub, 'is-returning');
+  }
   updateMoreHubBadges();
 }
 
@@ -7029,7 +7221,12 @@ function switchTunnelSegment(seg) {
     const btn = document.getElementById(btnId);
     const view = document.getElementById(viewId);
     if (btn) btn.classList.toggle('active', k === seg);
-    if (view) view.style.display = k === seg ? 'block' : 'none';
+    if (view) {
+      const show = (k === seg);
+      const wasHidden = view.style.display === 'none';
+      view.style.display = show ? 'block' : 'none';
+      if (show && wasHidden) animatePanelEnter(view);
+    }
   });
   if (seg !== 'saved' && appState.isConnected && !appState.tunnelsLoaded) {
     fetchLiveTunnelsAndPorts().then(() => {
@@ -9844,6 +10041,11 @@ function openAiChatScreen() {
   updateAiChatHeaderInfo();
   screen.classList.remove('closing');
   screen.style.display = 'flex';
+  const msgContainer = document.getElementById('aiChatMessages');
+  if (msgContainer) {
+    delete msgContainer.dataset.convId;
+    delete msgContainer.dataset.msgCount;
+  }
   renderAiChatQuickChips();
   renderAiChatMessages();
 
@@ -10483,7 +10685,16 @@ function renderAiChatMessages() {
   const sendBtn = document.getElementById('btnSendAiChat');
   if (sendBtn) sendBtn.disabled = !!aiChatState.isSending;
 
+  const prevConvId = container.dataset.convId || '';
+  const prevMsgCount = parseInt(container.dataset.msgCount || '0', 10) || 0;
+  const activeConvObj = typeof getActiveAiConversationObj === 'function' ? getActiveAiConversationObj() : null;
+  const curConvId = activeConvObj ? String(activeConvObj.id || '') : '';
+  const isSameConv = prevConvId === curConvId && prevConvId !== '';
+  const shouldAnimateFrom = isSameConv ? prevMsgCount : Math.max(0, messages.length - 4);
+
   if (messages.length === 0 && !aiChatState.isSending) {
+    container.dataset.convId = curConvId;
+    container.dataset.msgCount = '0';
     const setupBanner = !cfg.hasActiveKey
       ? `
         <div class="ai-setup-callout">
@@ -10514,9 +10725,10 @@ function renderAiChatMessages() {
   }
 
   let html = messages.map((msg, msgIdx) => {
+    const enterCls = (!prefersReducedMotion() && msgIdx >= shouldAnimateFrom) ? ' is-msg-enter' : '';
     if (msg.role === 'user') {
       return `
-        <div class="ai-msg-row is-user">
+        <div class="ai-msg-row is-user${enterCls}">
           <div class="ai-msg-meta">You (${escapeHtml(username)})</div>
           <div class="ai-msg-bubble">${escapeHtml(msg.content).replace(/\n/g, '<br>')}</div>
         </div>
@@ -10524,7 +10736,7 @@ function renderAiChatMessages() {
     }
     if (msg.isError) {
       return `
-        <div class="ai-msg-row is-assistant is-error">
+        <div class="ai-msg-row is-assistant is-error${enterCls}">
           <div class="ai-msg-meta">${escapeHtml(msg.providerLabel || meta.label)}</div>
           <div class="ai-msg-bubble">${escapeHtml(msg.content)}</div>
         </div>
@@ -10565,7 +10777,7 @@ function renderAiChatMessages() {
         ).join('')}</div>`
       : '';
     return `
-      <div class="ai-msg-row is-assistant">
+      <div class="ai-msg-row is-assistant${enterCls}">
         <div class="ai-msg-meta">${escapeHtml((msg.providerLabel || meta.label) + modelInfo + modeTag)}</div>
         <div class="ai-msg-bubble">${execHtml}${formatAiMarkdownSafe(msg.content)}</div>
         ${usageHtml}
@@ -10576,7 +10788,7 @@ function renderAiChatMessages() {
 
   if (aiChatState.isSending) {
     html += `
-      <div class="ai-msg-row is-assistant">
+      <div class="ai-msg-row is-assistant is-msg-enter">
         <div class="ai-msg-meta">${escapeHtml(meta.label)}${isExec ? ' · Running...' : ''}</div>
         <div class="ai-msg-bubble">
           <div class="ai-typing-dots" aria-label="Thinking"><span></span><span></span><span></span></div>
@@ -10586,7 +10798,13 @@ function renderAiChatMessages() {
   }
 
   container.innerHTML = html;
-  container.scrollTop = container.scrollHeight;
+  container.dataset.convId = curConvId;
+  container.dataset.msgCount = String(messages.length);
+  if (isSameConv && !prefersReducedMotion() && typeof container.scrollTo === 'function') {
+    container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+  } else {
+    container.scrollTop = container.scrollHeight;
+  }
   updateAiChatStatsBar();
 }
 

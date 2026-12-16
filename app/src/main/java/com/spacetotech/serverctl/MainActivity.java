@@ -1,5 +1,6 @@
 package com.spacetotech.serverctl;
 
+import android.animation.ObjectAnimator;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.KeyguardManager;
@@ -19,8 +20,11 @@ import android.provider.OpenableColumns;
 import android.util.Base64;
 import android.util.TypedValue;
 import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -683,12 +687,14 @@ public class MainActivity extends AppCompatActivity {
             final char digit = (char) ('0' + i);
             View keyView = findViewById(digitIds[i]);
             if (keyView != null) {
+                attachPinKeySpringEffect(keyView);
                 keyView.setOnClickListener(v -> onPinDigitPressed(digit, v));
             }
         }
 
         View backspaceKey = findViewById(R.id.pinKeyBackspace);
         if (backspaceKey != null) {
+            attachPinKeySpringEffect(backspaceKey);
             backspaceKey.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                 if (enteredPin.length() > 0) {
@@ -699,6 +705,7 @@ public class MainActivity extends AppCompatActivity {
         }
 
         if (pinKeyBiometric != null) {
+            attachPinKeySpringEffect(pinKeyBiometric);
             pinKeyBiometric.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                 promptBiometricForUnlock();
@@ -754,10 +761,29 @@ public class MainActivity extends AppCompatActivity {
         hideSoftKeyboard();
 
         if (webView != null) {
+            webView.animate().cancel();
             webView.setVisibility(View.INVISIBLE);
+            webView.setAlpha(0f);
         }
         if (appLockOverlay != null) {
-            appLockOverlay.setVisibility(View.VISIBLE);
+            appLockOverlay.animate().cancel();
+            if (appLockOverlay.getVisibility() != View.VISIBLE) {
+                appLockOverlay.setAlpha(0f);
+                appLockOverlay.setScaleX(0.96f);
+                appLockOverlay.setScaleY(0.96f);
+                appLockOverlay.setVisibility(View.VISIBLE);
+                appLockOverlay.animate()
+                        .alpha(1f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(220)
+                        .setInterpolator(new DecelerateInterpolator())
+                        .start();
+            } else {
+                appLockOverlay.setAlpha(1f);
+                appLockOverlay.setScaleX(1f);
+                appLockOverlay.setScaleY(1f);
+            }
         }
         applySystemBarsForTheme("dark");
 
@@ -826,13 +852,39 @@ public class MainActivity extends AppCompatActivity {
         enteredPin.setLength(0);
         isAppLocked = false;
         hasAutoPromptedForCurrentLock = false;
-        if (appLockOverlay != null) {
-            appLockOverlay.setVisibility(View.GONE);
-        }
         if (webView != null) {
+            webView.animate().cancel();
+            webView.setAlpha(0f);
             webView.setVisibility(View.VISIBLE);
+            webView.animate()
+                    .alpha(1f)
+                    .setDuration(240)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .start();
             if (webPageLoaded) {
                 webView.evaluateJavascript("window.__onAppLockUnlocked && window.__onAppLockUnlocked();", null);
+            }
+        }
+        if (appLockOverlay != null) {
+            appLockOverlay.animate().cancel();
+            if (appLockOverlay.getVisibility() == View.VISIBLE) {
+                appLockOverlay.animate()
+                        .alpha(0f)
+                        .scaleX(1.03f)
+                        .scaleY(1.03f)
+                        .setDuration(200)
+                        .setInterpolator(new DecelerateInterpolator())
+                        .withEndAction(() -> {
+                            if (!isAppLocked && appLockOverlay != null) {
+                                appLockOverlay.setVisibility(View.GONE);
+                                appLockOverlay.setAlpha(1f);
+                                appLockOverlay.setScaleX(1f);
+                                appLockOverlay.setScaleY(1f);
+                            }
+                        })
+                        .start();
+            } else {
+                appLockOverlay.setVisibility(View.GONE);
             }
         }
         applyNativeTheme(getSavedNativeTheme());
@@ -860,6 +912,51 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
+    private void attachPinKeySpringEffect(View keyView) {
+        if (keyView == null) {
+            return;
+        }
+        keyView.setOnTouchListener((v, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    v.animate().cancel();
+                    v.animate()
+                            .scaleX(0.90f)
+                            .scaleY(0.90f)
+                            .setDuration(90)
+                            .setInterpolator(new DecelerateInterpolator())
+                            .start();
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    v.animate().cancel();
+                    v.animate()
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(180)
+                            .setInterpolator(new OvershootInterpolator(2.0f))
+                            .start();
+                    break;
+            }
+            return false;
+        });
+    }
+
+    private void shakePinDots() {
+        if (pinDotsContainer == null) {
+            return;
+        }
+        ObjectAnimator shake = ObjectAnimator.ofFloat(
+                pinDotsContainer,
+                "translationX",
+                0f, -18f, 18f, -14f, 14f, -8f, 8f, 0f
+        );
+        shake.setDuration(360);
+        shake.setInterpolator(new DecelerateInterpolator());
+        shake.start();
+    }
+
     private void rebuildPinDots(int count) {
         if (pinDotsContainer == null) {
             return;
@@ -875,6 +972,7 @@ public class MainActivity extends AppCompatActivity {
             lp.setMargins(marginPx, 0, marginPx, 0);
             dot.setLayoutParams(lp);
             dot.setBackgroundResource(R.drawable.bg_pin_dot_empty);
+            dot.setTag("empty");
             pinDotsContainer.addView(dot);
         }
     }
@@ -887,13 +985,41 @@ public class MainActivity extends AppCompatActivity {
         int filled = enteredPin.length();
         for (int i = 0; i < total; i++) {
             View dot = pinDotsContainer.getChildAt(i);
+            String prevState = String.valueOf(dot.getTag());
+            String nextState;
             if (errorState) {
+                nextState = "error";
                 dot.setBackgroundResource(R.drawable.bg_pin_dot_error);
             } else if (i < filled) {
+                nextState = "filled";
                 dot.setBackgroundResource(R.drawable.bg_pin_dot_filled);
+                if (!"filled".equals(prevState)) {
+                    dot.animate().cancel();
+                    dot.setScaleX(0.65f);
+                    dot.setScaleY(0.65f);
+                    dot.animate()
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(200)
+                            .setInterpolator(new OvershootInterpolator(2.6f))
+                            .start();
+                }
             } else {
+                nextState = "empty";
                 dot.setBackgroundResource(R.drawable.bg_pin_dot_empty);
+                if ("filled".equals(prevState)) {
+                    dot.animate().cancel();
+                    dot.setScaleX(1.15f);
+                    dot.setScaleY(1.15f);
+                    dot.animate()
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(150)
+                            .setInterpolator(new DecelerateInterpolator())
+                            .start();
+                }
             }
+            dot.setTag(nextState);
         }
     }
 
@@ -931,6 +1057,7 @@ public class MainActivity extends AppCompatActivity {
                                 : HapticFeedbackConstants.LONG_PRESS
                 );
                 updatePinDots(true);
+                shakePinDots();
                 enteredPin.setLength(0);
                 if (lockPinStatusText != null) {
                     lockPinStatusText.setText(result.error);
